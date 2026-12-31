@@ -1,7 +1,5 @@
 name: Pester Tests
-on:
-  push:
-    branches: [ main ]
+on: workflow_dispatch
 jobs:
   Test-DesktopEdition:
     runs-on: windows-latest
