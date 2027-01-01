@@ -1,7 +1,7 @@
 function Get-CurrentPluginType { 'dns-01' }
 
 function Add-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
@@ -9,14 +9,14 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$NameSiloKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$NameSiloKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $NameSiloKeyInsecure = (New-Object pscredential "user",$NameSiloKey).GetNetworkCredential().Password
+        $NameSiloKeyInsecure = [pscredential]::new('a',$NameSiloKey).GetNetworkCredential().Password
     }
 
     # query the zone and record ID if it exists
@@ -26,7 +26,7 @@ function Add-DnsTxt {
         Write-Debug "Record $RecordName already contains $TxtValue. Nothing to do."
     } else {
 
-        $recShort = ($RecordName -ireplace [regex]::Escape($zone), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.TrimEnd('.')))$",''
 
         Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
         try {
@@ -55,23 +55,24 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER NameSiloKey
-        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager.
 
     .PARAMETER NameSiloKeyInsecure
-        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager. This standard String version may be used on any OS.
+        (DEPRECATED) The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt -RecordName '_acme-challenge.example.com' 'txt-value' -NameSiloKeyInsecure 'api-key'
+        $key = Read-Host 'API Key' -AsSecureString
+        Add-DnsTxt -RecordName '_acme-challenge.example.com' 'txt-value' -NameSiloKey $key
 
         Adds a TXT record for the specified site with the specified value.
     #>
 }
 
 function Remove-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
@@ -79,14 +80,14 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$NameSiloKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$NameSiloKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $NameSiloKeyInsecure = (New-Object pscredential "user",$NameSiloKey).GetNetworkCredential().Password
+        $NameSiloKeyInsecure = [pscredential]::new('a',$NameSiloKey).GetNetworkCredential().Password
     }
 
     # query the zone and record ID if it exists
@@ -121,16 +122,17 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER NameSiloKey
-        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager.
 
     .PARAMETER NameSiloKeyInsecure
-        The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager. This standard String version may be used on any OS.
+        (DEPRECATED) The API key for the NameSilo account. Created at https://www.namesilo.com/account/api-manager.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt -RecordName '_acme-challenge.example.com' 'txt-value' -NameSiloKeyInsecure 'api-key'
+        $key = Read-Host 'API Key' -AsSecureString
+        Remove-DnsTxt -RecordName '_acme-challenge.example.com' 'txt-value' -NameSiloKey $key
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -224,7 +226,7 @@ function Find-NameSiloZone {
     if ($response -and $response.namesilo.reply.code -ne 300) {
         throw "Unexpected response from NameSilo API: $($response.namesilo.reply.detail)"
     }
-    $domains = @($response.namesilo.reply.domains.domain)
+    $domains = @($response.namesilo.reply.domains.domain | Select-Object -ExpandProperty "#text")
 
     # find the closest match based on the record name
     $pieces = $RecordName.Split('.')

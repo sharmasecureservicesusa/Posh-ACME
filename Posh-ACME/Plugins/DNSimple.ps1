@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$DSToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DSTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -17,46 +17,45 @@ function Add-DnsTxt {
 
     # get the plaintext version of the token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DSTokenInsecure = (New-Object PSCredential "user",$DSToken).GetNetworkCredential().Password
+        $DSTokenInsecure = [pscredential]::new('a',$DSToken).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.dnsimple.com/v2'
-    $restParams = @{
+    $commonParams = @{
         Headers = @{Authorization="Bearer $DSTokenInsecure"}
         ContentType = 'application/json'
+        ErrorAction = 'Stop'
+        Verbose = $false
     }
-
-    # get the account ID for our token
-    try {
-        $response = Invoke-RestMethod "$apiRoot/whoami" @restParams @script:UseBasic
-        if (!$response.data.account) {
-            throw "DNSimple account data not found. Wrong token type?"
-        }
-        $acctID = $response.data.account.id.ToString()
-    } catch { throw }
-    Write-Debug "Found account $acctID"
 
     # get the zone name for our record
-    $zoneName = Find-DSZone $RecordName $acctID $restParams
-    if ([String]::IsNullOrWhiteSpace($zoneName)) {
-        throw "Unable to find zone for $RecordName in account $acctID"
+    $zoneName,$acctID = Find-DSZone $RecordName $commonParams
+    if (-not $zoneName) {
+        throw "Unable to find zone for $RecordName"
     }
-    Write-Debug "Found zone $zoneName"
+    Write-Debug "Found zone $zoneName in account $acctID"
 
     # get all the instances of the record
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
-        $recs = (Invoke-RestMethod "$apiRoot/$acctID/zones/$zoneName/records?name=$recShort&type=TXT&per_page=100" `
-            @restParams @script:UseBasic).data
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+        $uri = "$apiRoot/$acctID/zones/$zoneName/records?name=$recShort&type=TXT&per_page=100"
+        Write-Debug "GET $uri"
+        $resp = Invoke-RestMethod $uri @commonParams @script:UseBasic
+        Write-Debug "Response:`n$($resp | ConvertTo-Json -Depth 10)"
+        # We're ignoring potential pagination here because there really shouldn't be more than 100
+        # TXT records with the same FQDN in the zone.
     } catch { throw }
 
-    if ($recs.Count -eq 0 -or $TxtValue -notin $recs.content) {
+    $rec = $resp.data | Where-Object { $_.content -eq "`"$TxtValue`"" }
+
+    if (-not $rec) {
         # add new record
         try {
             Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
+            $uri = "$apiRoot/$acctID/zones/$zoneName/records"
             $bodyJson = @{name=$recShort;type='TXT';content=$TxtValue;ttl=10} | ConvertTo-Json -Compress
-            Invoke-RestMethod "$apiRoot/$acctID/zones/$zoneName/records" -Method Post -Body $bodyJson `
-                @restParams @script:UseBasic | Out-Null
+            Write-Debug "POST $uri`n$bodyJson"
+            $null = Invoke-RestMethod $uri -Method Post -Body $bodyJson @commonParams @script:UseBasic
         } catch { throw }
     } else {
         Write-Debug "Record $RecordName already contains $TxtValue. Nothing to do."
@@ -76,10 +75,10 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER DSToken
-        The Account API token for DNSimple. This SecureString version should only be used on Windows.
+        The Account API token for DNSimple.
 
     .PARAMETER DSTokenInsecure
-        The Account API token for DNSimple. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The Account API token for DNSimple.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -89,11 +88,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Adds a TXT record for the specified site with the specified value on Windows.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Adds a TXT record for the specified site with the specified value on non-Windows.
     #>
 }
 
@@ -106,7 +100,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$DSToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DSTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -114,48 +108,46 @@ function Remove-DnsTxt {
 
     # get the plaintext version of the token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DSTokenInsecure = (New-Object PSCredential "user",$DSToken).GetNetworkCredential().Password
+        $DSTokenInsecure = [pscredential]::new('a',$DSToken).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.dnsimple.com/v2'
-    $restParams = @{
+    $commonParams = @{
         Headers = @{Authorization="Bearer $DSTokenInsecure"}
         ContentType = 'application/json'
+        ErrorAction = 'Stop'
+        Verbose = $false
     }
-
-    # get the account ID for our token
-    try {
-        $response = Invoke-RestMethod "$apiRoot/whoami" @restParams @script:UseBasic
-        if (!$response.data.account) {
-            throw "DNSimple account data not found. Wrong token type?"
-        }
-        $acctID = $response.data.account.id.ToString()
-    } catch { throw }
-    Write-Debug "Found account $acctID"
 
     # get the zone name for our record
-    $zoneName = Find-DSZone $RecordName $acctID $restParams
-    if ([String]::IsNullOrWhiteSpace($zoneName)) {
-        throw "Unable to find zone for $RecordName in account $acctID"
+    $zoneName,$acctID = Find-DSZone $RecordName $commonParams
+    if (-not $zoneName) {
+        throw "Unable to find zone for $RecordName"
     }
-    Write-Debug "Found zone $zoneName"
+    Write-Debug "Found zone $zoneName in account $acctID"
 
     # get all the instances of the record
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
-        $recs = (Invoke-RestMethod "$apiRoot/$acctID/zones/$zoneName/records?name=$recShort&type=TXT&per_page=100" `
-            @restParams @script:UseBasic).data
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+        $uri = "$apiRoot/$acctID/zones/$zoneName/records?name=$recShort&type=TXT&per_page=100"
+        Write-Debug "GET $uri"
+        $resp = Invoke-RestMethod $uri @commonParams @script:UseBasic
+        Write-Debug "Response:`n$($resp | ConvertTo-Json -Depth 10)"
+        # We're ignoring potential pagination here because there really shouldn't be more than 100
+        # TXT records with the same FQDN in the zone.
     } catch { throw }
 
-    if ($recs.Count -eq 0 -or $TxtValue -notin $recs.content) {
+    $rec = $resp.data | Where-Object { $_.content -eq "`"$TxtValue`"" }
+
+    if (-not $rec) {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
     } else {
         # delete record
         try {
             Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
-            $recID = ($recs | Where-Object { $_.content -eq $TxtValue }).id
-            Invoke-RestMethod "$apiRoot/$acctID/zones/$zoneName/records/$recID" -Method Delete `
-                @restParams @script:UseBasic | Out-Null
+            $uri = "$apiRoot/$acctID/zones/$zoneName/records/$($rec.id)"
+            Write-Debug "DELETE $uri"
+            $null = Invoke-RestMethod $uri -Method Delete @commonParams @script:UseBasic
         } catch { throw }
     }
 
@@ -173,10 +165,10 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER DSToken
-        The Account API token for DNSimple. This SecureString version should only be used on Windows.
+        The Account API token for DNSimple.
 
     .PARAMETER DSTokenInsecure
-        The Account API token for DNSimple. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The Account API token for DNSimple.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -186,11 +178,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Removes a TXT record for the specified site with the specified value on Windows.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Remove a TXT record for the specified site with the specified value on non-Windows.
     #>
 }
 
@@ -218,6 +205,7 @@ function Save-DnsTxt {
 
 # API Docs
 # https://developer.dnsimple.com/v2/
+# https://developer.dnsimple.com/sandbox/
 
 function Find-DSZone {
     [CmdletBinding()]
@@ -225,9 +213,7 @@ function Find-DSZone {
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
-        [string]$AcctID,
-        [Parameter(Mandatory,Position=2)]
-        [hashtable]$RestParams
+        [hashtable]$CommonRestParams
     )
 
     # setup a module variable to cache the record to zone mapping
@@ -241,26 +227,41 @@ function Find-DSZone {
 
     $apiRoot = 'https://api.dnsimple.com/v2'
 
-    # Since the provider could be hosting both apex and sub-zones, we need to find the closest/deepest
-    # sub-zone that would hold the record rather than just adding it to the apex. So for something
-    # like _acme-challenge.site1.sub1.sub2.example.com, we'd look for zone matches in the following
-    # order:
-    # - site1.sub1.sub2.example.com
-    # - sub1.sub2.example.com
-    # - sub2.example.com
-    # - example.com
+    # DNSimple API Tokens can either be associated with a specific account or a user that has
+    # access to multiple accounts. Zones data must be queried using a specific account ID.
+    # So we need to use the /accounts endpoint to find out what accounts our token has access
+    # to and then query each one for the zone we're looking for.
 
+    Write-Debug "Checking accounts for a matching zone"
+    try {
+        $uri = "$apiRoot/accounts"
+        Write-Debug "GET $uri"
+        $resp = Invoke-RestMethod $uri @CommonRestParams @script:UseBasic
+        Write-Debug "Response:`n$($resp | ConvertTo-Json -Depth 10)"
+        $accounts = @($resp.data)
+    } catch { throw }
+
+    # try successively more generic portions of the RecordName for a zone match
     $pieces = $RecordName.Split('.')
     for ($i=0; $i -lt ($pieces.Count-1); $i++) {
         $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
-        Write-Debug "Checking $zoneTest"
-        try {
-            # if the call succeeds, the zone exists, so we don't care about the actualy response
-            $null = Invoke-RestMethod "$apiRoot/$AcctID/zones/$zoneTest" @RestParams @script:UseBasic
-            $script:DSRecordZones.$RecordName = $zoneTest
-            return $zoneTest
-        } catch {
-            Write-Debug ($_.ToString())
+
+        # check each account our token has access to
+        foreach ($acct in $accounts) {
+
+            try {
+                $uri = '{0}/{1}/zones/{2}' -f $apiRoot,$acct.id,$zoneTest
+                Write-Debug "GET $uri"
+                $null = Invoke-RestMethod $uri @CommonRestParams @script:UseBasic
+                # if we made it here, we found the zone
+                $script:DSRecordZones.$RecordName = $zoneTest,$acct.id
+                return @($zoneTest,$acct.id)
+            } catch {
+                # re-throw anything other than a 404
+                if ($_.Exception.Response.StatusCode -ne 404) {
+                    throw
+                }
+            }
         }
     }
 

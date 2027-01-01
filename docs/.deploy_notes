@@ -1,0 +1,44 @@
+# Documentation deployment
+
+Install the documentation dependencies as described in CONTRIBUTING.md.
+Activate the virtual environment before running `mike`. This selects the
+Zensical-compatible fork instead of any globally installed version, and lets
+it find `zensical` when building.
+
+From the repository root, build and deploy the current source to the local
+`docpreview` branch:
+
+    mike deploy --deploy-prefix docs --branch docpreview v4 latest
+    mike serve --branch docpreview
+
+Open http://localhost:8000/docs/. Add `-a IP:PORT` to `mike serve` to use
+a different address. Deploying without `--push` still creates a commit on the
+target branch. The build cleans the configured `site` output directory.
+
+After checking the preview, deploy to the production branch:
+
+    mike deploy --deploy-prefix docs --branch docsite --push v4 latest
+
+To generate a paste-ready HAProxy CSP rule for the deployed content, run:
+
+    python docs\.generate-csp.py --branch docsite
+
+Paste the emitted rule as-is; literal percent signs are doubled for HAProxy's
+format-string parser and are sent as single percent signs in the response.
+
+The default output is report-only. Add `--enforce` to generate the enforcing
+header name, or use `--branch docpreview` to inspect the local preview branch.
+Run it after deploying the content you intend to serve: it hashes only the HTML
+committed on the selected branch, so the current `docsite` output won't reflect
+Zensical until that branch has received a Zensical publish. The script reads the
+local Git branch without checking it out, so fetch it first if you need to
+include commits that are not present locally.
+
+The script also reports external sources found in common HTML resource
+attributes when they are not covered by the current CSP source list. Review
+these candidates before adding them to `docs/.generate-csp.py`; the scan does
+not inspect external CSS or JavaScript contents, redirects, or runtime requests.
+Keep sources needed only by dynamically loaded content in the explicit list.
+
+When moving `latest` to a new version, add `--update-aliases`. Existing versions
+and the root redirect are preserved by mike.

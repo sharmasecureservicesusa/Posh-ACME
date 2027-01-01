@@ -60,18 +60,26 @@ function Complete-PAOrder {
         # is 1/3 the total lifetime of the cert earlier than its expiration. For
         # example, 90 day certs renew 30 days before expiration. For longer lived
         # certs we're going to cap to renewal window at 30 days before renewal.
-        $cert = Import-Pem (Join-Path $Order.Folder 'cert.cer')
-        $lifetime = $cert.NotAfter - $cert.NotBefore
-        $renewHours = [Math]::Max(720, ($lifetime.TotalHours / 3))
+        # This value will eventually be overridden by an ARI value on servers that
+        # support it.
+        $certFile = Join-Path $Order.Folder 'cert.cer'
+        $certDetail = Get-CertDetail -Pem (Get-Content $certFile -Raw)
+        $notBeforeUTC = $certDetail.NotBefore.ToUniversalTime()
+        $notAfterUTC = $certDetail.NotAfter.ToUniversalTime()
+        $lifetime = $notAfterUTC - $notBeforeUTC
+        $renewHours = [Math]::Min(720, ($lifetime.TotalHours / 3))
 
         # Set the CertExpires and RenewAfter fields
-        $Order | Add-Member 'CertExpires' $cert.NotAfter.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) -Force
-        $Order | Add-Member 'RenewAfter' $cert.NotAfter.AddHours(-$renewHours).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) -Force
+        $Order | Add-Member 'CertExpires' $notAfterUTC.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) -Force
+        $Order | Add-Member 'RenewAfter' $notAfterUTC.AddHours(-$renewHours).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) -Force
+        $Order | Add-Member 'ARIRetryAfter' $null -Force
+        # RFC 9773 Section 4.3 recommends fetching RenewalInfo immediately after issuance.
+        Invoke-ARICheck -Order $Order -ErrorAction Continue
         Update-PAOrder $Order -SaveOnly
 
         Write-Verbose "Successfully created certificate."
 
-        $cert = Get-PACertificate
+        $cert = $Order | Get-PACertificate
 
         # install to local computer store if asked
         if ($Order.Install) {
@@ -81,36 +89,4 @@ function Complete-PAOrder {
         # output cert details
         return $cert
     }
-
-
-    <#
-    .SYNOPSIS
-        Exports cert files for a completed order and adds suggested renewal window to the order.
-
-    .DESCRIPTION
-        Once an ACME order is finalized, the signed certificate and chain can be downloaded and combined with the local private key to generate the supported PEM and PFX files on disk. This function will also calculate the renewal window based on the signed certificate's expiration date and update the order object with that info. If the Install flag is set, this function will attempt to import the certificate into the Windows certificate store.
-
-    .PARAMETER Order
-        The ACME order to complete. The order object must be associated with the currently active ACME account.
-
-    .EXAMPLE
-        Complete-PAOrder
-
-        Complete the current order.
-
-    .EXAMPLE
-        Get-PAOrder example.com | Complete-PAOrder
-
-        Complete the specified order.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAOrder
-
-    .LINK
-        New-PAOrder
-
-    #>
 }

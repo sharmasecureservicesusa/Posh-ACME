@@ -9,7 +9,7 @@ Function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$InfomaniakToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$InfomaniakTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -19,7 +19,7 @@ Function Add-DnsTxt {
 
     # un-secure the password so we can add it to the auth header
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $InfomaniakTokenInsecure = (New-Object PSCredential "user",$InfomaniakToken).GetNetworkCredential().Password
+        $InfomaniakTokenInsecure = [pscredential]::new('a',$InfomaniakToken).GetNetworkCredential().Password
     }
     $restParams = @{
         Headers = @{
@@ -35,7 +35,7 @@ Function Add-DnsTxt {
     }
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zone.name), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.name.TrimEnd('.')))$",''
 
     # Get a list of existing TXT records for this record name
     try {
@@ -87,13 +87,15 @@ Function Add-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
     .PARAMETER InfomaniakToken
-        The API token for your Infomaniak account. This SecureString version can only be used on Windows or any OS running PowerShell 6.2 or later.
+        The API token for your Infomaniak account.
     .PARAMETER InfomaniakTokenInsecure
-        The API token for your Infomaniak account. This standard String version may be used on any OS.
+        (DEPRECATED) The API token for your Infomaniak account.
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -InfomaniakTokenInsecure 'xxxxxxxx'
+        $token = Read-Host 'Token' -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -InfomaniakToken $token
+
         Adds or updates the specified TXT record with the specified value.
     #>
 }
@@ -107,7 +109,7 @@ Function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$InfomaniakToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$InfomaniakTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -117,7 +119,7 @@ Function Remove-DnsTxt {
 
     # un-secure the password so we can add it to the auth header
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $InfomaniakTokenInsecure = (New-Object PSCredential "user",$InfomaniakToken).GetNetworkCredential().Password
+        $InfomaniakTokenInsecure = [pscredential]::new('a',$InfomaniakToken).GetNetworkCredential().Password
     }
     $restParams = @{
         Headers = @{
@@ -174,13 +176,15 @@ Function Remove-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
     .PARAMETER InfomaniakToken
-        The API token for your Infomaniak account. This SecureString version can only be used on Windows or any OS running PowerShell 6.2 or later.
+        The API token for your Infomaniak account.
     .PARAMETER InfomaniakTokenInsecure
-        The API token for your Infomaniak account. This standard String version may be used on any OS.
+        (DEPRECATED) The API token for your Infomaniak account.
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -InfomaniakTokenInsecure 'xxxxxxxx'
+        $token = Read-Host 'Token' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -InfomaniakToken $token
+
         Removes the specified TXT record with the specified value.
     #>
 }

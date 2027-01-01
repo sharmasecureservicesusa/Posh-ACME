@@ -4,7 +4,7 @@ function Submit-Renewal {
         [Parameter(ParameterSetName='Specific',Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
         [string]$MainDomain,
         [Parameter(ParameterSetName='Specific',Position=1,ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
         [Parameter(ParameterSetName='AllOrders',Mandatory)]
         [switch]$AllOrders,
@@ -18,10 +18,12 @@ function Submit-Renewal {
     Begin {
         # make sure we have an account if renewing all or a specific order
         if ($PSCmdlet.ParameterSetName -in 'Specific','AllOrders') {
-            if (-not (Get-PAAccount)) {
-                try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-                catch { $PSCmdlet.ThrowTerminatingError($_) }
+            try {
+                if (-not (Get-PAAccount)) {
+                    throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
+                }
             }
+            catch { $PSCmdlet.ThrowTerminatingError($_) }
         }
     }
 
@@ -40,6 +42,11 @@ function Submit-Renewal {
                     catch { $PSCmdlet.ThrowTerminatingError($_) }
                 }
 
+                # trigger an ARI check if supported
+                if (-not (Get-PAServer).DisableARI -and (Get-PAServer).renewalInfo) {
+                    Update-PAOrder -Order $order
+                }
+
                 # skip if the renewal window hasn't been reached and no -Force
                 if (-not $Force -and $null -ne $order.RenewAfter -and (Get-DateTimeOffsetNow) -lt ([DateTimeOffset]::Parse($order.RenewAfter))) {
                     Write-Warning "Order '$($order.Name)' is not recommended for renewal yet. Use -Force to override."
@@ -52,18 +59,25 @@ function Submit-Renewal {
                     return
                 }
 
-                # skip orders with a Manual DNS plugin by default because they require interactivity
-                if (-not $NoSkipManualDns -and 'Manual' -in @($order.Plugin)) {
-                    Write-Warning "Skipping renewal for order '$($order.Name)' due to Manual DNS plugin. Use -NoSkipManualDns to avoid this."
-                    return
-                }
-
-                Write-Verbose "Renewing certificate for order '$($order.Name)'"
-
                 # If new PluginArgs were specified, store these now.
                 if ($PluginArgs) {
                     Export-PluginArgs -Order $order -PluginArgs $PluginArgs
                 }
+                $pArgs = $order | Get-PAPluginArgs
+
+                # skip orders with a Manual DNS plugin by default because they require interactivity unless
+                # the user specifies -NoSkipManualDns or the order is configured to use dns-persist-01
+                # and not configured to publish the persistent record.
+                if ('Manual' -in @($order.Plugin) -and
+                    -not ($NoSkipManualDns -or
+                        ('dns-persist-01' -eq $order.DnsVariant -and -not $pArgs.PublishPersist)
+                    )
+                ) {
+                    Write-Warning "Skipping renewal for order '$($order.Name)' due to Manual DNS plugin. Use -NoSkipManualDns or disable the PublishPersist saved plugin arg to avoid this."
+                    return
+                }
+
+                Write-Verbose "Renewing certificate for order '$($order.Name)'"
 
                 # Build the parameter list we're going to send to New-PACertificate
                 $certParams = @{}
@@ -85,14 +99,21 @@ function Submit-Renewal {
                 }
 
                 # common params
+                $certParams.Name                = $order.Name
                 $certParams.Plugin              = $order.Plugin
-                $certParams.PluginArgs          = $order | Get-PAPluginArgs
+                $certParams.PluginArgs          = $pArgs
                 $certParams.DnsAlias            = $order.DnsAlias
                 $certParams.UseSerialValidation = $order.UseSerialValidation
                 $certParams.Force               = $Force.IsPresent
                 $certParams.DnsSleep            = $order.DnsSleep
                 $certParams.ValidationTimeout   = $order.ValidationTimeout
                 $certParams.PreferredChain      = $order.PreferredChain
+                $certParams.Profile             = $order.Profile
+
+                # conditional params
+                if ($order.LifetimeDays -gt 0) { $certParams.LifetimeDays = $order.LifetimeDays }
+                if ($order.DnsVariant) { $certParams.DnsVariant = $order.DnsVariant }
+
 
                 # now we just have to request a new cert using all of the old parameters
                 New-PACertificate @certParams
@@ -156,7 +177,7 @@ function Submit-Renewal {
                 }
 
                 # restore the old current account
-                if ($oldAcct) { $oldAccount | Set-PAAccount }
+                if ($oldAcct) { $oldAcct | Set-PAAccount }
 
                 break
             }
@@ -164,72 +185,4 @@ function Submit-Renewal {
         }
 
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Renew one or more certificates.
-
-    .DESCRIPTION
-        This function allows you to renew one more more previously completed certificate orders. You can choose to renew a specific order or set of orders, all orders for the current account, or all orders for all accounts.
-
-    .PARAMETER MainDomain
-        The primary domain associated with an order. This is the domain that goes in the certificate's subject.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain.
-
-    .PARAMETER AllOrders
-        If specified, renew all valid orders on the current account. Orders that have not reached the renewal window will be skipped unless -Force is used.
-
-    .PARAMETER AllAccounts
-        If specified, renew all valid orders on all valid accounts in this profile. Orders that have not reached the renewal window will be skipped unless -Force is used.
-
-    .PARAMETER Force
-        If specified, an order that hasn't reached its renewal window will not throw an error and will not be skipped when using either of the -All parameters.
-
-    .PARAMETER NoSkipManualDns
-        If specified, orders that utilize the Manual DNS plugin will not be skipped and user interaction may be required to complete the process. Otherwise, orders that utilize the Manual DNS plugin will be skipped.
-
-    .PARAMETER PluginArgs
-        A hashtable containing an updated set of plugin arguments to use with the renewal. So if a plugin has a -MyText string and -MyNumber integer parameter, you could specify them as @{MyText='text';MyNumber=1234}.
-
-    .EXAMPLE
-        Submit-Renewal
-
-        Renew the current order on the current account.
-
-    .EXAMPLE
-        Submit-Renewal -Force
-
-        Renew the current order on the current account even if it hasn't reached its suggested renewal window.
-
-    .EXAMPLE
-        Submit-Renewal -AllOrders
-
-        Renew all valid orders on the current account that have reached their suggested renewal window.
-
-    .EXAMPLE
-        Submit-Renewal -AllAccounts
-
-        Renew all valid orders on all valid accounts that have reached their suggested renewal window.
-
-    .EXAMPLE
-        Submit-Renewal site1.example.com -Force
-
-        Renew the order for the specified site regardless of its renewal window.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        New-PACertificate
-
-    .LINK
-        Get-PAOrder
-
-    #>
 }

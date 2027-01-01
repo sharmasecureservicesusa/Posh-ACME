@@ -7,7 +7,6 @@ function Add-DnsTxt {
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
-        [Parameter(Mandatory)]
         [string]$DDNSNameserver,
         [string]$DDNSPort=53,
         [string]$DDNSKeyName,
@@ -15,7 +14,7 @@ function Add-DnsTxt {
         [string]$DDNSKeyType,
         [Parameter(ParameterSetName='Secure')]
         [securestring]$DDNSKeyValue,
-        [Parameter(ParameterSetName='Insecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
         [string]$DDNSKeyValueInsecure,
         [string]$DDNSExePath='nsupdate',
         [string[]]$DDNSZone,
@@ -25,7 +24,7 @@ function Add-DnsTxt {
 
     # grab the cleartext key value if it was specified
     if ($DDNSKeyValue -and 'Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DDNSKeyValueInsecure = (New-Object PSCredential "user",$DDNSKeyValue).GetNetworkCredential().Password
+        $DDNSKeyValueInsecure = [pscredential]::new('a',$DDNSKeyValue).GetNetworkCredential().Password
     }
 
     # The nice thing about RFC2136 is that BIND doesn't care if you send duplicate updates
@@ -37,10 +36,13 @@ function Add-DnsTxt {
         RecordName = "$RecordName."
         TxtValue = $TxtValue
         Action = 'add'
-        Nameserver = $DDNSNameserver
         Port = $DDNSPort
         NSUpdatePath = $DDNSExePath
     }
+    if ($DDNSNameserver) {
+        $updateParams.Nameserver = $DDNSNameserver
+    }
+
 
     # add the TSIG params if they were included
     if ($DDNSKeyName -and $DDNSKeyType -and $DDNSKeyValueInsecure) {
@@ -88,10 +90,10 @@ function Add-DnsTxt {
         When using TSIG authentication, the type of key you are using. Accepts hmac-md5, hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384, and hmac-sha512.
 
     .PARAMETER DDNSKeyValue
-        When using TSIG authentication, the value of the key you are using. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        When using TSIG authentication, the value of the key you are using.
 
     .PARAMETER DDNSKeyValueInsecure
-        When using TSIG authentication, the value of the key you are using. This standard String version may be used on any OS.
+        (DEPRECATED) When using TSIG authentication, the value of the key you are using.
 
     .PARAMETER DDNSExePath
         The path to the nsupdate executable. The default is just 'nsupdate' which will use the first copy found in the PATH environment variable.
@@ -108,8 +110,9 @@ function Add-DnsTxt {
         Adds the specified TXT record with the specified value using unauthenticated RFC2136.
 
     .EXAMPLE
-        $tsigParams = @{DDNSKeyName='key-name';DDNSKeyType='hmac-sha256';DDNSKeyValueInsecure='key-value'}
-        PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -DDNSNameserver 'ns.example.com' @tsigParams
+        $tsigKey = Read-Host 'TSIG Key' -AsSecureString
+        $tsigParams = @{DDNSKeyName='key-name';DDNSKeyType='hmac-sha256';DDNSKeyValue=$tsigKey}
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -DDNSNameserver 'ns.example.com' @tsigParams
 
         Adds the specified TXT record with the specified value using RFC2136 with SHA256 TSIG authentication.
     #>
@@ -122,7 +125,6 @@ function Remove-DnsTxt {
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
-        [Parameter(Mandatory)]
         [string]$DDNSNameserver,
         [string]$DDNSPort=53,
         [string]$DDNSKeyName,
@@ -130,7 +132,7 @@ function Remove-DnsTxt {
         [string]$DDNSKeyType,
         [Parameter(ParameterSetName='Secure')]
         [securestring]$DDNSKeyValue,
-        [Parameter(ParameterSetName='Insecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
         [string]$DDNSKeyValueInsecure,
         [string]$DDNSExePath='nsupdate',
         [string[]]$DDNSZone,
@@ -140,7 +142,7 @@ function Remove-DnsTxt {
 
     # grab the cleartext key value if it was specified
     if ($DDNSKeyValue -and 'Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DDNSKeyValueInsecure = (New-Object PSCredential "user",$DDNSKeyValue).GetNetworkCredential().Password
+        $DDNSKeyValueInsecure = [pscredential]::new('a',$DDNSKeyValue).GetNetworkCredential().Password
     }
 
     # The nice thing about RFC2136 is that BIND doesn't care if you send duplicate updates
@@ -152,9 +154,11 @@ function Remove-DnsTxt {
         RecordName = "$RecordName."
         TxtValue = $TxtValue
         Action = 'del'
-        Nameserver = $DDNSNameserver
         Port = $DDNSPort
         NSUpdatePath = $DDNSExePath
+    }
+    if ($DDNSNameserver) {
+        $updateParams.Nameserver = $DDNSNameserver
     }
 
     # add the TSIG params if they were included
@@ -202,10 +206,10 @@ function Remove-DnsTxt {
         When using TSIG authentication, the type of key you are using. Accepts hmac-md5, hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384, and hmac-sha512.
 
     .PARAMETER DDNSKeyValue
-        When using TSIG authentication, the value of the key you are using. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        When using TSIG authentication, the value of the key you are using.
 
     .PARAMETER DDNSKeyValueInsecure
-        When using TSIG authentication, the value of the key you are using. This standard String version may be used on any OS.
+        (DEPRECATED) When using TSIG authentication, the value of the key you are using.
 
     .PARAMETER DDNSExePath
         The path to the nsupdate executable. The default is just 'nsupdate' which will use the first copy found in the PATH environment variable.
@@ -222,8 +226,9 @@ function Remove-DnsTxt {
         Removes the specified TXT record with the specified value using unauthenticated RFC2136.
 
     .EXAMPLE
-        $tsigParams = @{DDNSKeyName='key-name';DDNSKeyType='hmac-sha256';DDNSKeyValueInsecure='key-value'}
-        PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -DDNSNameserver 'ns.example.com' @tsigParams
+        $tsigKey = Read-Host 'TSIG Key' -AsSecureString
+        $tsigParams = @{DDNSKeyName='key-name';DDNSKeyType='hmac-sha256';DDNSKeyValue=$tsigKey}
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -DDNSNameserver 'ns.example.com' @tsigParams
 
         Removes the specified TXT record with the specified value using RFC2136 with SHA256 TSIG authentication.
     #>
@@ -261,7 +266,6 @@ function Send-DynamicTXTUpdate {
         [Parameter(Mandatory)]
         [ValidateSet('add','del')]
         [string]$Action,
-        [Parameter(Mandatory)]
         [string]$Nameserver,
         [int]$Port=53,
         [string]$TsigKeyName,
@@ -273,7 +277,11 @@ function Send-DynamicTXTUpdate {
     )
 
     # build the input array we're going to send to nsupdate via stdin
-    $cmds = @("server $Nameserver $Port")
+    if ($Nameserver) {
+        $cmds = @("server $Nameserver $Port")
+    } else {
+        $cmds = @()
+    }
 
     # add the zone if specified
     if ($Zone) {
@@ -288,9 +296,14 @@ function Send-DynamicTXTUpdate {
         Write-Debug "Using unauthenticated update"
     }
 
+    # Normalize the TxtValue to ensure it is wrapped in quotes
+    if ($TxtValue -notmatch '^".*"$') {
+        $TxtValue = "`"$TxtValue`""
+    }
+
     # add the rest
     $cmds += @(
-        "update $Action $RecordName 60 TXT `"$TxtValue`""
+        "update $Action $RecordName 60 TXT $TxtValue"
         'send'
         'answer'
     )

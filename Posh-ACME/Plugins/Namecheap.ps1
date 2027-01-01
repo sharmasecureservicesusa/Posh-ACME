@@ -11,8 +11,9 @@ function Add-DnsTxt {
         [string]$NCUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$NCApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$NCApiKeyInsecure,
+        [switch]$NCUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -20,15 +21,16 @@ function Add-DnsTxt {
     # get our auth body parameters
     try { $body = Get-NCCommonBody @PSBoundParameters } catch { throw }
 
-    # get the SLD/TLD for this record
-    try { $sld,$tld = Find-NCDomain $RecordName $body } catch { throw }
-    Write-Debug "Found domain $sld{dot}$tld"
-
     # get the current set of records for this domain
-    try { $recs = Get-NCRecords $sld $tld $body } catch { throw }
+    try { $sld,$tld,$recs = Get-NCRecords $RecordName $body -UseSandbox:$NCUseSandbox } catch { throw }
+
+    # strip quotes from the TXT value if they exist since namecheap strips them on the server side
+    $TxtValue = $TxtValue.Trim('"')
 
     # get the short version of the record name to match against
-    $recMatch = ($RecordName -ireplace [regex]::Escape("$sld.$tld"), [string]::Empty).TrimEnd('.')
+    $zoneName = "$sld.$tld"
+    $recMatch = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+    if ($recMatch -eq '') { $recMatch = '@' }
 
     # check for an existing record
     if ($recs | Where-Object { $_.Name -eq $recMatch -and $_.Type -eq 'TXT' -and $_.Address -eq $TxtValue }) {
@@ -56,7 +58,7 @@ function Add-DnsTxt {
         # send it all over
         try {
             Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
-            Invoke-NCAPI $addBody -Method Post | Out-Null
+            Invoke-NCAPI $addBody -Method Post -UseSandbox:$NCUseSandbox | Out-Null
         } catch { throw }
 
     }
@@ -81,10 +83,10 @@ function Add-DnsTxt {
         The username of your Namecheap account.
 
     .PARAMETER NCApiKey
-        The API Key associated with your Namecheap account. This SecureString version of the API Key should only be used on Windows.
+        The API Key associated with your Namecheap account.
 
     .PARAMETER NCApiKeyInsecure
-        The API Key associated with your Namecheap account. This standard String version of the API Key should be used on non-Windows OSes.
+        (DEPRECATED) The API Key associated with your Namecheap account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -94,11 +96,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' $key
 
         Adds a TXT record using a securestring object for NCApiKey. (Only works on Windows)
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' 'key'
-
-        Adds a TXT record using a standard string object for NCApiKeyInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -113,8 +110,9 @@ function Remove-DnsTxt {
         [string]$NCUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$NCApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$NCApiKeyInsecure,
+        [switch]$NCUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -122,15 +120,16 @@ function Remove-DnsTxt {
     # get our auth body parameters
     try { $body = Get-NCCommonBody @PSBoundParameters } catch { throw }
 
-    # get the SLD/TLD for this record
-    try { $sld,$tld = Find-NCDomain $RecordName $body } catch { throw }
-    Write-Debug "Found domain $sld{dot}$tld"
-
     # get the current set of records for this domain
-    try { $recs = Get-NCRecords $sld $tld $body } catch { throw }
+    try { $sld,$tld,$recs = Get-NCRecords $RecordName $body -UseSandbox:$NCUseSandbox } catch { throw }
+
+    # strip quotes from the TXT value if they exist since namecheap strips them on the server side
+    $TxtValue = $TxtValue.Trim('"')
 
     # get the short version of the record name to match against
-    $recMatch = ($RecordName -ireplace [regex]::Escape("$sld.$tld"), [string]::Empty).TrimEnd('.')
+    $zoneName = "$sld.$tld"
+    $recMatch = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+    if ($recMatch -eq '') { $recMatch = '@' }
 
     # check for an existing record
     if ($delRec = $recs | Where-Object { $_.Name -eq $recMatch -and $_.Type -eq 'TXT' -and $_.Address -eq $TxtValue }) {
@@ -151,7 +150,7 @@ function Remove-DnsTxt {
         # send it all over
         try {
             Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
-            Invoke-NCAPI $addBody -Method Post | Out-Null
+            Invoke-NCAPI $addBody -Method Post -UseSandbox:$NCUseSandbox | Out-Null
         } catch { throw }
 
     } else {
@@ -178,10 +177,10 @@ function Remove-DnsTxt {
         The username of your Namecheap account.
 
     .PARAMETER NCApiKey
-        The API Key associated with your Namecheap account. This SecureString version of the API Key should only be used on Windows.
+        The API Key associated with your Namecheap account.
 
     .PARAMETER NCApiKeyInsecure
-        The API Key associated with your Namecheap account. This standard String version of the API Key should be used on non-Windows OSes.
+        (DEPRECATED) The API Key associated with your Namecheap account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -191,11 +190,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' $key
 
         Removes a TXT record using a securestring object for NCApiKey. (Only works on Windows)
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' 'key'
-
-        Removes a TXT record using a standard string object for NCApiKeyInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -231,7 +225,7 @@ function Get-NCCommonBody {
         [string]$NCUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=1)]
         [securestring]$NCApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=1)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=1)]
         [string]$NCApiKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraConnectParams
@@ -239,7 +233,7 @@ function Get-NCCommonBody {
 
     # decrypt the secure password so we can add it to the querystring
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $NCApiKeyInsecure = (New-Object PSCredential "user",$NCApiKey).GetNetworkCredential().Password
+        $NCApiKeyInsecure = [pscredential]::new('a',$NCApiKey).GetNetworkCredential().Password
     }
 
     $body = @{
@@ -255,7 +249,7 @@ function Get-NCCommonBody {
     # In testing, it seems like they don't check the value for ClientIp at all and only check
     # the actual IP you're coming from. But we'll try to play by the rules anyway.
     try {
-        $ip = Invoke-RestMethod https://api.ipify.org -EA Stop
+        $ip = Invoke-RestMethod https://api.ipify.org -Verbose:$false -Debug:$false -EA Stop
         $body.ClientIp = $ip
         Write-Debug "Retrieved public IP as $ip"
     } catch { throw }
@@ -263,16 +257,16 @@ function Get-NCCommonBody {
     return $body
 }
 
-function Find-NCDomain {
+function Get-NCRecords {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
-        [hashtable]$CommonBody
+        [hashtable]$CommonBody,
+        [Parameter(Mandatory,Position=2)]
+        [switch]$UseSandbox
     )
-
-    $CommonBody.Command = 'namecheap.domains.getList'
 
     # setup a module variable to cache the record to zone ID mapping
     # so it's quicker to find later
@@ -280,61 +274,52 @@ function Find-NCDomain {
 
     # check for the record in the cache
     if ($script:NCRecordZones.ContainsKey($RecordName)) {
-        return $script:NCRecordZones.$RecordName
+        $sld,$tld = $script:NCRecordZones.$RecordName
     }
 
-    # Namecheap doesn't appear to support hosting sub-zones explicitly, but we also can't assume
-    # the registered domain is only two pieces (example.com). There are plenty of valid third level
-    # domains like (example.co.uk). So we're going to search for the zone from longest to shortest
-    # set of pieces.
-    $pieces = $RecordName.Split('.')
-    for ($i=0; $i -lt ($pieces.Count-1); $i++) {
-        $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
-        Write-Debug "Checking $zoneTest"
-        try {
-            $response = Invoke-NCAPI $CommonBody -QueryAdditions "SearchTerm=$zoneTest"
+    $CommonBody.Command = 'namecheap.domains.dns.getHosts'
 
-            # check for results
-            if ($response.ApiResponse.CommandResponse.Paging.TotalItems -gt 0) {
-                # we found the domain, but subsequent queries in the namecheap API
-                # require us to distinguish between "SLD" and "TLD" and it's unclear
-                # from their docs what to do with third level domains like example.co.uk.
-                # So for now, we're going to assume the SLD is the first piece (example)
-                # and the TLD is everything after (co.uk).
-                $sld = $zoneTest.Substring(0,$zoneTest.IndexOf('.'))
-                $tld = $zoneTest.Substring($zoneTest.IndexOf('.')+1)
+    if (!$sld -or !$tld) {
+        # try to find the zone from the record name by checking each possible SLD/TLD combo until we find a match
+        $pieces = $RecordName.Split('.')
+        for ($i=0; $i -lt ($pieces.Count-1); $i++) {
+            $sld = $pieces[$i]
+            $tld = $pieces[($i+1)..($pieces.Count-1)] -join '.'
+            Write-Debug "Checking $sld{dot}$tld"
 
+            try {
+                $response = Invoke-NCAPI ($CommonBody + @{SLD=$sld; TLD=$tld}) -UseSandbox:$UseSandbox
+
+                Write-Debug "Found domain $sld{dot}$tld with $($response.ApiResponse.CommandResponse.DomainDNSGetHostsResult.host.Count) records"
+                $recs = @($response.ApiResponse.CommandResponse.DomainDNSGetHostsResult.host)
                 $script:NCRecordZones.$RecordName = $sld,$tld
-                return $sld,$tld
+                return $sld,$tld,$recs
+
+            } catch {
+                if ($_.Exception.Message -like 'Namecheap API Error 2019166*' -or   # Domain name not found
+                    $_.Exception.Message -like 'Namecheap API Error 2013280*'       # TLD too long
+                ) {
+                    Write-Debug "No match for $sld{dot}$tld. Continuing search."
+                    continue
+                }
+                throw
             }
-        } catch { throw }
+        }
+        return
+    } else {
+        # use saved SLD/TLD from cache if we have it
+        Write-Debug "Checking $sld{dot}$tld"
+        try {
+            $response = Invoke-NCAPI ($CommonBody + @{SLD=$sld; TLD=$tld}) -UseSandbox:$UseSandbox
+
+            Write-Debug "Found domain $sld{dot}$tld with $($response.ApiResponse.CommandResponse.DomainDNSGetHostsResult.host.Count) records"
+            $recs = @($response.ApiResponse.CommandResponse.DomainDNSGetHostsResult.host)
+            $script:NCRecordZones.$RecordName = $sld,$tld
+            return $sld,$tld,$recs
+        } catch {
+            throw
+        }
     }
-
-    return $null
-}
-
-function Get-NCRecords {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory,Position=0)]
-        [string]$SLD,
-        [Parameter(Mandatory,Position=1)]
-        [string]$TLD,
-        [Parameter(Mandatory,Position=2)]
-        [hashtable]$CommonBody
-    )
-
-    try {
-        Write-Debug "Fetching records for $SLD{dot}$TLD"
-        $CommonBody.Command = 'namecheap.domains.dns.getHosts'
-        $response = Invoke-NCAPI $CommonBody -QueryAdditions "SLD=$SLD&TLD=$TLD"
-
-        $recs = @($response.ApiResponse.CommandResponse.DomainDNSGetHostsResult.host)
-        Write-Debug "Found $($recs.Count) records"
-
-        return $recs
-
-    } catch { throw }
 }
 
 function Add-NCRecordParams {
@@ -371,8 +356,8 @@ function Invoke-NCAPI {
     param(
         [Parameter(Mandatory,Position=0)]
         [hashtable]$body,
-        [Microsoft.PowerShell.Commands.WebRequestMethod]$Method=([Microsoft.PowerShell.Commands.WebRequestMethod]::Get),
-        [string]$QueryAdditions
+        [string]$Method='GET',
+        [switch]$UseSandbox
     )
 
     # Namecheap's API seems to sporadically return error 3050750 with the message
@@ -383,16 +368,37 @@ function Invoke-NCAPI {
     # that will do that.
 
     $apiBase = 'https://api.namecheap.com/xml.response'
-    if ($QueryAdditions) { $apiBase += "?$QueryAdditions" }
+    if ($UseSandbox) { $apiBase = 'https://api.sandbox.namecheap.com/xml.response' }
 
     try {
+        $queryParams = @{
+            Uri = $apiBase
+            Body = $body
+            Method = $Method.ToUpper()
+            Verbose = $false
+            Debug = $false
+            ErrorAction = 'Stop'
+        } + $script:UseBasic
+
+        # create a redacted version of the body for logging
+        $redactedBody = $body.Clone()
+        'ApiUser','ApiKey','UserName','ClientIp' | ForEach-Object {
+            if ($redactedBody.ContainsKey($_)) {
+                $redactedBody.Remove($_)
+            }
+        }
 
         for ($i=1; $i -le 5; $i++) {
 
-            $response = Invoke-RestMethod $apiBase -Body $body -Method $Method @script:UseBasic -EA Stop
+            Write-Debug "$($Method.ToUpper()) $apiBase`nBODY (JSON for display purposes):$($redactedBody | ConvertTo-Json -Depth 5)"
+            $response = Invoke-RestMethod @queryParams
 
             # return the response if no errors
-            if ($response.ApiResponse.Status -eq 'OK') { return $response }
+            if ($response.ApiResponse.Status -eq 'OK') {
+                # convert the xml object to a string for easier debugging if needed
+                Write-Debug "Response:`n$($response.OuterXml)"
+                return $response
+            }
 
             # loop/retry on the 3050750 error
             if (3050750 -eq $response.ApiResponse.Errors.Error.Number) {

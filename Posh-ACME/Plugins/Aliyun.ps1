@@ -11,14 +11,14 @@ function Add-DnsTxt {
         [string]$AliKeyId,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$AliSecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$AliSecretInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     # convert the insecure secret to a securestring
-    if ('Insecure' -eq $PSCmdlet.ParameterSetName) {
+    if ('DeprecatedInsecure' -eq $PSCmdlet.ParameterSetName) {
         $AliSecret = ConvertTo-SecureString $AliSecretInsecure -AsPlainText -Force
     }
 
@@ -27,7 +27,7 @@ function Add-DnsTxt {
     Write-Debug "Found zone $zoneName"
 
     # grab the relative portion of the fqdn
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
     if ($recShort -eq $RecordName) { $recShort = '@' }
 
     # query for an existing record
@@ -63,10 +63,10 @@ function Add-DnsTxt {
         The Access Key ID for your Aliyun account.
 
     .PARAMETER AliSecret
-        The Access Secret for your Aliyun account. This SecureString version should only be used on Windows.
+        The Access Secret for your Aliyun account.
 
     .PARAMETER AliSecretInsecure
-        The Access Secret for your Aliyun account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The Access Secret for your Aliyun account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -76,11 +76,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key-id' $secret
 
         Adds a TXT record using a securestring object for AliSecret. (Only works on Windows)
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key-id' 'secret'
-
-        Adds a TXT record using a standard string object for AliSecretInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -95,14 +90,14 @@ function Remove-DnsTxt {
         [string]$AliKeyId,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$AliSecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$AliSecretInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     # convert the insecure secret to a securestring
-    if ('Insecure' -eq $PSCmdlet.ParameterSetName) {
+    if ('DeprecatedInsecure' -eq $PSCmdlet.ParameterSetName) {
         $AliSecret = ConvertTo-SecureString $AliSecretInsecure -AsPlainText -Force
     }
 
@@ -111,7 +106,7 @@ function Remove-DnsTxt {
     Write-Debug "Found zone $zoneName"
 
     # grab the relative portion of the fqdn
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
     if ($recShort -eq $RecordName) { $recShort = '@' }
 
     # query for an existing record
@@ -147,10 +142,10 @@ function Remove-DnsTxt {
         The Access Key ID for your Aliyun account.
 
     .PARAMETER AliSecret
-        The Access Secret for your Aliyun account. This SecureString version should only be used on Windows.
+        The Access Secret for your Aliyun account.
 
     .PARAMETER AliSecretInsecure
-        The Access Secret for your Aliyun account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The Access Secret for your Aliyun account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -160,11 +155,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key-id' $secret
 
         Removes a TXT record using a securestring object for AliSecret. (Only works on Windows)
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key-id' 'secret'
-
-        Removes a TXT record using a standard string object for AliSecretInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -238,7 +228,7 @@ function Invoke-AliRest {
     $stsBytes = [Text.Encoding]::UTF8.GetBytes($strToSign)
 
     # compute the signature
-    $secPlain = (New-Object PSCredential "user",$AccessSecret).GetNetworkCredential().Password
+    $secPlain = [pscredential]::new('a',$AccessSecret).GetNetworkCredential().Password
     $secBytes = [Text.Encoding]::UTF8.GetBytes("$secPlain&")
     $hmac = New-Object Security.Cryptography.HMACSHA1($secBytes,$true)
     $sig = [Convert]::ToBase64String($hmac.ComputeHash($stsBytes))

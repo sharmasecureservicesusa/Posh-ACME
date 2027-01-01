@@ -8,19 +8,27 @@ function Revoke-PACertificate {
         [Parameter(ParameterSetName='MainDomain',Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
         [string]$MainDomain,
         [Parameter(ParameterSetName='MainDomain',ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
         [Parameter(ParameterSetName='CertFile',Mandatory,ValueFromPipelineByPropertyName)]
         [string]$CertFile,
         [Parameter(ParameterSetName='CertFile',ValueFromPipelineByPropertyName)]
         [string]$KeyFile,
-        [PoshACME.RevocationReasons]$Reason,
+        [RevocationReasons]$Reason,
         [switch]$Force
     )
 
     Begin {
-        # grab a reference to the current account if it exists
-        $acct = Get-PAAccount
+        # make sure we have a server configured
+        if (-not (Get-PAServer)) {
+            try { throw "No ACME server configured. Run Set-PAServer first." }
+            catch { $PSCmdlet.ThrowTerminatingError($_) }
+        }
+
+        try {
+            # grab a reference to the current account if it exists
+            $acct = Get-PAAccount
+        } catch {}
 
         if ($Force){
             $ConfirmPreference = 'None'
@@ -34,12 +42,21 @@ function Revoke-PACertificate {
 
         if ('MainDomain' -eq $PSCmdlet.ParameterSetName) {
 
+            if (-not $acct) {
+                try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
+                catch { $PSCmdlet.ThrowTerminatingError($_) }
+            }
+
+            if (-not $Name -and -not $MainDomain) {
+                try { throw "Please specify either MainDomain or Name parameters." }
+                catch { $PSCmdlet.WriteError($_); return }
+            }
+
             # check for a unique matching order
             if ($Name) {
-                $order = Get-PAOrder -Name $Name
-                if (-not $order) {
-                    Write-Error "No order found matching Name '$Name'."
-                    return
+                if (-not ($order = Get-PAOrder -Name $Name)) {
+                    try { throw "No order found matching Name '$Name'." }
+                    catch { $PSCmdlet.WriteError($_); return }
                 }
             } else {
                 $matchingOrders = @(Get-PAOrder -List | Where-Object { $_.MainDomain -eq $MainDomain })
@@ -47,18 +64,18 @@ function Revoke-PACertificate {
                     $order = $matchingOrders
                 } elseif ($matchingOrders.Count -ge 2) {
                     # error because we can't be sure which object to affect
-                    Write-Error "Multiple orders found for MainDomain '$MainDomain'. Please specify Name as well."
-                    return
+                    try { throw "Multiple orders found for MainDomain '$MainDomain'. Please specify Name as well." }
+                    catch { $PSCmdlet.WriteError($_); return }
                 } else {
-                    Write-Error "No order found matching MainDomain '$MainDomain'."
-                    return
+                    try { throw "No order found matching MainDomain '$MainDomain'." }
+                    catch { $PSCmdlet.WriteError($_); return }
                 }
             }
 
             # check for an existing certificate
             if (-not ($paCert = $order | Get-PACertificate)) {
                 try { throw "No existing certificate found for $MainDomain." }
-                catch { $PSCmdlet.ThrowTerminatingError($_) }
+                catch { $PSCmdlet.WriteError($_); return }
             }
 
             # set the cert file path
@@ -72,10 +89,10 @@ function Revoke-PACertificate {
                 throw "Malformed certificate file: $CertFile"
             }
         }
-        catch { $PSCmdlet.ThrowTerminatingError($_) }
+        catch { $PSCmdlet.WriteError($_); return }
 
         # remove the header/footer and convert to Base64Url as ACME expects
-        $certStr = $certStr.Replace($pemHeader,'').Replace($pemFooter,'') |
+        $certStr = $certStr.Replace($pemHeader,'').Replace($pemFooter,'').Trim() |
             ConvertTo-Base64Url -FromBase64
 
         # Now we need to decide how we're going to sign to request. It can either
@@ -85,14 +102,17 @@ function Revoke-PACertificate {
         # the cert.
         #     https://datatracker.ietf.org/doc/html/rfc5280#section-5.3.1
         #
-        # BuyPass currently only implements Account key based revocation, so we
-        # can't just default to using the Cert key when it's available.
+        # Actalis currently only implements Account key based revocation and throws
+        # an account not found error if you try to revoke via the cert key.
+
+        # clear any key left over from a previous item in the pipeline
+        $certKey = $null
 
         # check the private key
         if ($KeyFile) {
             if (Test-Path $KeyFile -PathType Leaf) {
                 try {
-                    $certKey = Import-Pem -InputFile $KeyFile | ConvertFrom-BCKey
+                    $certKey = ConvertFrom-PemPrivateKey -Pem (Get-Content $KeyFile -Raw)
                 }
                 catch {
                     Write-Warning "Unable to import private key file $($KeyFile): $($_.Exception.Message). Will attempt revocation with account key."
@@ -112,9 +132,12 @@ function Revoke-PACertificate {
         if ($certKey) {
             Write-Debug "Attempting to use cert key"
 
-            # determine the alg from the key
+            # ML-DSA keys are represented as JWK dictionaries; RSA and EC keys
+            # remain native .NET objects.
             $alg = 'RS256'
-            if ($certKey -is [Security.Cryptography.ECDsa]) {
+            if ($certKey -is [System.Collections.IDictionary]) {
+                $alg = $certKey.alg
+            } elseif ($certKey -is [Security.Cryptography.ECDsa]) {
                 if     ($certKey.KeySize -eq 256) { $alg = 'ES256' }
                 elseif ($certKey.KeySize -eq 384) { $alg = 'ES384' }
                 elseif ($certKey.KeySize -eq 521) { $alg = 'ES512' }
@@ -130,10 +153,6 @@ function Revoke-PACertificate {
 
             # set the key
             $acmeParams.Key = $certKey
-
-        } elseif (-not $acct) {
-            try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-            catch { $PSCmdlet.ThrowTerminatingError($_) }
 
         } else {
             Write-Debug "Attempting to use account key"
@@ -159,86 +178,30 @@ function Revoke-PACertificate {
 
         # send the request
         if ($PSCmdlet.ShouldProcess($CertFile)){
+            Write-Verbose "Sending revocation request."
             try {
                 Invoke-ACME @acmeParams | Out-Null
             } catch { $PSCmdlet.ThrowTerminatingError($_) }
         }
 
     }
-
-    <#
-    .SYNOPSIS
-        Revoke an ACME certificate
-
-    .DESCRIPTION
-        Revokes a previously created ACME certificate.
-
-    .PARAMETER MainDomain
-        The primary domain associated with the certificate to be revoked.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain.
-
-    .PARAMETER CertFile
-        A PEM-encoded certificate file to be revoked.
-
-    .PARAMETER KeyFile
-        The PEM-encoded private key associated with CertFile. If not specified, the current ACME account will be used to sign the request.
-
-    .PARAMETER Reason
-        The reason for cert revocation. This must be one of the reasons defined in RFC 5280 including keyCompromise, cACompromise, affiliationChanged, superseded, cessationOfOperation, certificateHold, removeFromCRL, privilegeWithdrawn, and aACompromise. NOTE: Not all reason codes are supported by all ACME certificate authorities.
-
-    .PARAMETER Force
-        If specified, the revocation confirmation prompt will be skipped.
-
-    .EXAMPLE
-        Revoke-PACertificate example.com
-
-        Revokes the certificate for the specified domain.
-
-    .EXAMPLE
-        Get-PAOrder | Revoke-PACertificate -Force
-
-        Revokes the certificate associated with the current order and skips the confirmation prompt.
-
-    .EXAMPLE
-        Get-PACertificate | Revoke-PACertificate -Reason keyCompromise
-
-        Revokes the current certificate with the specified reason.
-
-    .EXAMPLE
-       Revoke-PACertificate -CertFile mycert.crt -KeyFile mycert.key
-
-       Revokes the specified cert using the specified private key.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        New-PACertificate
-
-    #>
 }
 
 # Define an enum to represent the revocations reasons defined in RFC 5280
 # that ACME supports.
 # https://datatracker.ietf.org/doc/html/rfc8555#section-7.6
 # https://datatracker.ietf.org/doc/html/rfc5280#section-5.3.1
-if (-not ([System.Management.Automation.PSTypeName]'PoshACME.RevocationReasons').Type)
+if (-not ([System.Management.Automation.PSTypeName]'RevocationReasons').Type)
 {
-    Add-Type @"
-        namespace PoshACME {
-            public enum RevocationReasons {
-                keyCompromise        = 1,
-                cACompromise         = 2,
-                affiliationChanged   = 3,
-                superseded           = 4,
-                cessationOfOperation = 5,
-                certificateHold      = 6,
-                removeFromCRL        = 8,
-                privilegeWithdrawn   = 9,
-                aACompromise         = 10
-            }
-        }
-"@
+	enum RevocationReasons {
+		keyCompromise        = 1
+		cACompromise         = 2
+		affiliationChanged   = 3
+		superseded           = 4
+		cessationOfOperation = 5
+		certificateHold      = 6
+		removeFromCRL        = 8
+		privilegeWithdrawn   = 9
+		aACompromise         = 10
+	}
 }

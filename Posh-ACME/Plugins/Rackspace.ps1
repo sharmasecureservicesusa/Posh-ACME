@@ -11,7 +11,7 @@ function Add-DnsTxt {
         [string]$RSUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$RSApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$RSApiKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -71,10 +71,10 @@ function Add-DnsTxt {
         The username of your Rackspace Cloud account.
 
     .PARAMETER RSApiKey
-        The API Key associated with your Rackspace Cloud account. This SecureString version of the API Key should only be used on Windows.
+        The API Key associated with your Rackspace Cloud account.
 
     .PARAMETER RSApiKeyInsecure
-        The API Key associated with your Rackspace Cloud account. This standard String version of the API Key should be used on non-Windows OSes.
+        (DEPRECATED) The API Key associated with your Rackspace Cloud account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -84,11 +84,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' $key
 
         Adds a TXT record using a securestring object for RSApiKey. (Only works on Windows)
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' 'key'
-
-        Adds a TXT record using a standard string object for RSApiKeyInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -103,7 +98,7 @@ function Remove-DnsTxt {
         [string]$RSUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$RSApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$RSApiKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -158,10 +153,10 @@ function Remove-DnsTxt {
         The username of your Rackspace Cloud account.
 
     .PARAMETER RSApiKey
-        The API Key associated with your Rackspace Cloud account. This SecureString version of the API Key should only be used on Windows.
+        The API Key associated with your Rackspace Cloud account.
 
     .PARAMETER RSApiKeyInsecure
-        The API Key associated with your Rackspace Cloud account. This standard String version of the API Key should be used on non-Windows OSes.
+        (DEPRECATED) The API Key associated with your Rackspace Cloud account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -171,11 +166,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' $key
 
         Removes a TXT record using a securestring object for RSApiKey. (Only works on Windows)
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'myusername' 'key'
-
-        Removes a TXT record using a standard string object for RSApiKeyInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -208,7 +198,7 @@ function Connect-RackspaceDns {
         [string]$RSUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=1)]
         [securestring]$RSApiKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=1)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=1)]
         [string]$RSApiKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraConnectParams
@@ -219,7 +209,7 @@ function Connect-RackspaceDns {
 
     # decrypt the secure password so we can put it in the auth header
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $RSApiKeyInsecure = (New-Object PSCredential "user",$RSApiKey).GetNetworkCredential().Password
+        $RSApiKeyInsecure = [pscredential]::new('a',$RSApiKey).GetNetworkCredential().Password
     }
 
     # create the authentication object we need to send
@@ -237,7 +227,6 @@ function Connect-RackspaceDns {
     try {
         $response = Invoke-RestMethod 'https://identity.api.rackspacecloud.com/v2.0/tokens' `
             -Method Post -ContentType 'application/json' -Body $rsAuthBody @script:UseBasic
-        Write-Debug "Rackspace Response: `n$($response | ConvertTo-Json)"
     } catch { throw }
 
     # save what we care about to a script variable
@@ -249,6 +238,8 @@ function Connect-RackspaceDns {
             expires = [DateTimeOffset]::Parse($response.access.token.expires).AddMinutes(-5)
         }
     } else {
+        # only log the response when it's unexpected because a good one contains the session token
+        Write-Debug "Rackspace Response: `n$($response | ConvertTo-Json)"
         throw "Unexpected authentication response from Rackspace API. Enable debug output for details."
     }
 

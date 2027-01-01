@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$DuckToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DuckTokenInsecure,
         [Parameter(Mandatory,Position=3)]
         [string[]]$DuckDomain,
@@ -19,18 +19,20 @@ function Add-DnsTxt {
 
     # get the plaintext version of the token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DuckTokenInsecure = (New-Object PSCredential "user",$DuckToken).GetNetworkCredential().Password
+        $DuckTokenInsecure = [pscredential]::new('a',$DuckToken).GetNetworkCredential().Password
     }
 
     Write-Verbose "Adding TXT $TxtValue on DuckDNS for $($DuckDomain -join ',')"
     $domains = $DuckDomain -join ','
-    $uri = "https://www.duckdns.org/update?domains=$domains&token=$DuckTokenInsecure&txt=$TxtValue"
+    $uri = "https://www.duckdns.org/update?domains=$domains&token=$DuckTokenInsecure&txt=$TxtValue&verbose=true"
     try {
-        $response = Invoke-RestMethod $uri @script:UseBasic -EA Stop
+        Write-Debug "GET $($uri.Replace($DuckTokenInsecure,'REDACTED'))"
+        $response = Invoke-RestMethod $uri @script:UseBasic -Verbose:$false -EA Stop
+        Write-Debug "Response:`n$response"
     } catch { throw }
 
-    if ($response -ne 'OK') {
-        throw "Failed to add DuckDNS TXT record."
+    if ($response -notlike 'OK*') {
+        throw "Failed to add DuckDNS TXT record.`n$response"
     }
 
     <#
@@ -47,10 +49,10 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER DuckToken
-        The API token for DuckDNS. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        The API token for DuckDNS.
 
     .PARAMETER DuckTokenInsecure
-        The API token for DuckDNS. This standard String version may be used on any OS.
+        (DEPRECATED) The API token for DuckDNS.
 
     .PARAMETER DuckDomains
         The list of domains associated with this token to update. Domains do not need to include the .duckdns.org part, just the subname.
@@ -59,7 +61,8 @@ function Add-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.mydomain.duckdns.org' 'txt-value' 'token-value' 'mydomain'
+        $token = Read-Host 'Token' -AsSecureString
+        Add-DnsTxt '_acme-challenge.mydomain.duckdns.org' 'txt-value' $token 'mydomain'
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -74,7 +77,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$DuckToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DuckTokenInsecure,
         [Parameter(Mandatory,Position=3)]
         [string[]]$DuckDomain,
@@ -84,18 +87,20 @@ function Remove-DnsTxt {
 
     # get the plaintext version of the token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DuckTokenInsecure = (New-Object PSCredential "user",$DuckToken).GetNetworkCredential().Password
+        $DuckTokenInsecure = [pscredential]::new('a',$DuckToken).GetNetworkCredential().Password
     }
 
     Write-Verbose "Clearing TXT on DuckDNS for $($DuckDomain -join ',')"
     $domains = $DuckDomain -join ','
-    $uri = "https://www.duckdns.org/update?domains=$domains&token=$DuckTokenInsecure&txt=$TxtValue&clear=true"
+    $uri = "https://www.duckdns.org/update?domains=$domains&token=$DuckTokenInsecure&txt=$TxtValue&clear=true&verbose=true"
     try {
-        $response = Invoke-RestMethod $uri @script:UseBasic -EA Stop
+        Write-Debug "GET $($uri.Replace($DuckTokenInsecure,'REDACTED'))"
+        $response = Invoke-RestMethod $uri @script:UseBasic -Verbose:$false -EA Stop
+        Write-Debug "Response:`n$response"
     } catch { throw }
 
-    if ($response -ne 'OK') {
-        throw "Failed to clear DuckDNS TXT record."
+    if ($response -notlike 'OK*') {
+        throw "Failed to clear DuckDNS TXT record.`n$response"
     }
 
     <#
@@ -112,10 +117,10 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER DuckToken
-        The API token for DuckDNS. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        The API token for DuckDNS.
 
     .PARAMETER DuckTokenInsecure
-        The API token for DuckDNS. This standard String version may be used on any OS.
+        (DEPRECATED) The API token for DuckDNS.
 
     .PARAMETER DuckDomains
         The list of domains associated with this token to update. Domains do not need to include the .duckdns.org part, just the subname.
@@ -124,7 +129,8 @@ function Remove-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.mydomain.duckdns.org' 'txt-value' 'token-value' 'mydomain'
+        $token = Read-Host 'Token' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.mydomain.duckdns.org' 'txt-value' $token 'mydomain'
 
         Removes a TXT record for the specified site with the specified value.
     #>

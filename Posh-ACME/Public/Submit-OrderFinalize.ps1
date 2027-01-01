@@ -46,8 +46,10 @@ function Submit-OrderFinalize {
         # Use the provided CSR if it exists
         # or generate one if necessary.
         if ([String]::IsNullOrWhiteSpace($order.CSRBase64Url)) {
-            Write-Verbose "Creating new certificate request with key length $($Order.KeyLength)$(if ($Order.OCSPMustStaple){' and OCSP Must-Staple'})."
-            $csr = New-Csr $Order
+            $msg = "Creating new certificate request with key length $($Order.KeyLength)"
+            if ($Order.OCSPMustStaple) { $msg += " and OCSP Must-Staple" }
+            Write-Verbose "$msg."
+            $csr = Build-Csr $Order
         } else {
             Write-Verbose "Using the provided certificate request."
             $csr = $order.CSRBase64Url
@@ -91,7 +93,7 @@ function Submit-OrderFinalize {
         # now we poll
         for ($tries=1; $tries -le 30; $tries++) {
 
-            $Order = Get-PAOrder $Order.MainDomain -Refresh
+            $Order = $Order | Get-PAOrder -Refresh
 
             if ($Order.status -eq 'invalid') {
                 try { throw "Order '$($Order.Name)' status is invalid." }
@@ -111,37 +113,4 @@ function Submit-OrderFinalize {
         catch { $PSCmdlet.ThrowTerminatingError($_) }
 
     }
-
-
-
-    <#
-    .SYNOPSIS
-        Finalize a certificate order
-
-    .DESCRIPTION
-        Finalizing a certificate order will send a new certificate request to the server and then wait for it to become valid or invalid.
-
-    .PARAMETER Order
-        The ACME order to finalize. The order object must be associated with the currently active ACME account.
-
-    .EXAMPLE
-        Submit-OrderFinalize
-
-        Finalize the current order.
-
-    .EXAMPLE
-        Get-PAOrder example.com | Submit-OrderFinalize
-
-        Finalize the specified order.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAOrder
-
-    .LINK
-        Submit-ChallengeValidation
-
-    #>
 }

@@ -14,6 +14,20 @@ function ConvertTo-PAAuthorization {
 
     $auth = $ResponseBody | ConvertFrom-Json
 
+    # Validate the identifier value before proceeding
+    if ($auth.identifier.value -isnot [string] -or
+        -not (Test-IdentifierChars $auth.identifier.value)) {
+        throw "ACME server returned an invalid authorization identifier."
+    }
+
+    # Validate challenge tokens before proceeding
+    foreach ($challenge in $auth.challenges) {
+        if ('token' -in $challenge.PSObject.Properties.Name -and
+            ($challenge.token -isnot [string] -or -not (Test-ChallengeToken $challenge.token))) {
+            throw "ACME server returned an invalid challenge token for challenge type '$($challenge.type)'."
+        }
+    }
+
     # inject the type name
     $auth.PSObject.TypeNames.Insert(0,'PoshACME.PAAuthorization')
 

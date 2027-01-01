@@ -12,7 +12,7 @@ function Add-DnsTxt {
         [string]$AutoDNSUser,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [securestring]$AutoDNSPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$AutoDNSPasswordInsecure,
         [string]$AutoDNSContext='4',
         [string]$AutoDNSGateway='gateway.autodns.com',
@@ -22,7 +22,7 @@ function Add-DnsTxt {
 
     # decrypt the securestring password so we can add it to the XML auth block
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $AutoDNSPasswordInsecure = (New-Object PSCredential "user",$AutoDNSPassword).GetNetworkCredential().Password
+        $AutoDNSPasswordInsecure = [pscredential]::new('a',$AutoDNSPassword).GetNetworkCredential().Password
     }
     $authBlock = "<auth><user>$AutoDNSUser</user><password>$AutoDNSPasswordInsecure</password><context>$AutoDNSContext</context></auth>"
     $apiBase = "https://$AutoDNSGateway"
@@ -34,7 +34,7 @@ function Add-DnsTxt {
     # record to the zone now without checking to see if it already exists. During
     # testing, AutoDNS detects the duplicate record and just ignores it. So this is
     # probably fine.
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
     $updateBody = "<?xml version=`"1.0`" encoding=`"UTF-8`"?><request>$AuthBlock<task><code>0202001</code><default><rr_add><name>$recShort</name><ttl>600</ttl><type>TXT</type><value>$TxtValue</value></rr_add></default><zone><name>$zoneName</name><system_ns>$zoneNS</system_ns></zone></task></request>"
     try {
         Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
@@ -65,10 +65,10 @@ function Add-DnsTxt {
         AutoDNS username.
 
     .PARAMETER AutoDNSPassword
-        AutoDNS password. This SecureString version should only be used on Windows.
+        AutoDNS password.
 
     .PARAMETER AutoDNSPasswordInsecure
-        AutoDNS password. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) AutoDNS password.
 
     .PARAMETER AutoDNSContext
         ID of the personalized system of the subuser. Defaults to 4.
@@ -80,7 +80,8 @@ function Add-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -AutoDnsUser 'user' -AutoDNSPasswordInsecure 'password'
+        $pass = Read-Host -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -AutoDnsUser 'user' -AutoDNSPassword $pass
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -98,7 +99,7 @@ function Remove-DnsTxt {
         [string]$AutoDNSUser,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [securestring]$AutoDNSPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$AutoDNSPasswordInsecure,
         [string]$AutoDNSContext='4',
         [string]$AutoDNSGateway='gateway.autodns.com',
@@ -108,7 +109,7 @@ function Remove-DnsTxt {
 
     # decrypt the securestring password so we can add it to the XML auth block
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $AutoDNSPasswordInsecure = (New-Object PSCredential "user",$AutoDNSPassword).GetNetworkCredential().Password
+        $AutoDNSPasswordInsecure = [pscredential]::new('a',$AutoDNSPassword).GetNetworkCredential().Password
     }
     $authBlock = "<auth><user>$AutoDNSUser</user><password>$AutoDNSPasswordInsecure</password><context>$AutoDNSContext</context></auth>"
     $apiBase = "https://$AutoDNSGateway"
@@ -120,7 +121,7 @@ function Remove-DnsTxt {
     # record from the zone now without checking to see if it already exists. During
     # testing, it doesn't seem to care if you try and remove a record that's already
     # gone. So this is fine.
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
     $updateBody = "<?xml version=`"1.0`" encoding=`"UTF-8`"?><request>$AuthBlock<task><code>0202001</code><default><rr_rem><name>$recShort</name><ttl>600</ttl><type>TXT</type><value>$TxtValue</value></rr_rem></default><zone><name>$zoneName</name><system_ns>$zoneNS</system_ns></zone></task></request>"
     try {
         Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
@@ -152,10 +153,10 @@ function Remove-DnsTxt {
         AutoDNS username.
 
     .PARAMETER AutoDNSPassword
-        AutoDNS password. This SecureString version should only be used on Windows.
+        AutoDNS password.
 
     .PARAMETER AutoDNSPasswordInsecure
-        AutoDNS password. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) AutoDNS password.
 
     .PARAMETER AutoDNSContext
         ID of the personalized system of the subuser. Defaults to 4.
@@ -167,7 +168,8 @@ function Remove-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -AutoDnsUser 'user' -AutoDNSPasswordInsecure 'password'
+        $pass = Read-Host -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -AutoDnsUser 'user' -AutoDNSPassword $pass
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -218,7 +220,7 @@ function Find-AutoDNSZone {
         return $script:AutoDNSRecordZones.$RecordName
     }
 
-    $zoneInquireTemplate = "<?xml version=`"1.0`" encoding=`"UTF-8`"?><request>$AuthBlock<task><code>0205</code><view><children>1</children><limit>1</limit></view><where><key>name</key><operator>eq</operator><value>{0}</value></where></task></request>"
+    $zoneInquireTemplate = "<?xml version=`"1.0`" encoding=`"UTF-8`"?><request>{0}<task><code>0205</code><view><children>1</children><limit>1</limit></view><where><key>name</key><operator>eq</operator><value>{1}</value></where></task></request>"
 
     # Search for the zone from longest to shortest set of FQDN pieces.
     $pieces = $RecordName.Split('.')
@@ -226,7 +228,7 @@ function Find-AutoDNSZone {
         $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
         Write-Debug "Checking $zoneTest"
         try {
-            $zoneInquire = $zoneInquireTemplate -f $zoneTest
+            $zoneInquire = $zoneInquireTemplate -f $AuthBlock,$zoneTest
             $result = (Invoke-RestMethod $Gateway -Method Post -Body $zoneInquire @script:UseBasic).response.result
 
             # check for results

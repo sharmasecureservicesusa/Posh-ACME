@@ -15,7 +15,7 @@ function Add-DnsTxt {
         [string]$CDUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=4)]
         [securestring]$CDPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=4)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=4)]
         [string]$CDPasswordInsecure,
         [switch]$CDPollPropagation,
         [Parameter(ValueFromRemainingArguments)]
@@ -31,7 +31,7 @@ function Add-DnsTxt {
     try { $zoneName = Find-CDZone $RecordName $body } catch { throw }
     Write-Debug "Found zone $zoneName"
 
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     # search for an existing record
     try { $rec = Get-CDTxtRecord $recShort $TxtValue $zoneName $body } catch { throw }
@@ -70,10 +70,10 @@ function Add-DnsTxt {
         The username or id for the account logging in.
 
     .PARAMETER CDPassword
-        The password associated with your username. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        The password associated with your username.
 
     .PARAMETER CDPasswordInsecure
-        The password associated with your username. This standard String version can be used on any OS.
+        (DEPRECATED) The password associated with your username.
 
     .PARAMETER CDPollPropagation
         If specified, this will cause the Save method to block until each affected zone has updated its nameservers by querying the API for their status.
@@ -86,11 +86,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txtvalue' 'auth-id' '12345' $pass
 
         Adds a TXT record using a securestring object for CDPassword.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txtvalue' 'auth-id' '12345' 'xxxxxxxx'
-
-        Adds a TXT record using a standard string object for CDPasswordInsecure.
     #>
 }
 
@@ -109,7 +104,7 @@ function Remove-DnsTxt {
         [string]$CDUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=4)]
         [securestring]$CDPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=4)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=4)]
         [string]$CDPasswordInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -122,7 +117,7 @@ function Remove-DnsTxt {
     try { $zoneName = Find-CDZone $RecordName $body } catch { throw }
     Write-Debug "Found zone $zoneName"
 
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     # search for an existing record
     try { $rec = Get-CDTxtRecord $recShort $TxtValue $zoneName $body } catch { throw }
@@ -155,10 +150,10 @@ function Remove-DnsTxt {
         The username or id for the account logging in.
 
     .PARAMETER CDPassword
-        The password associated with your username. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        The password associated with your username.
 
     .PARAMETER CDPasswordInsecure
-        The password associated with your username. This standard String version can be used on any OS.
+        (DEPRECATED) The password associated with your username.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -168,11 +163,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txtvalue' 'auth-id' '12345' $pass
 
         Removes a TXT record using a securestring object for CDPassword.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txtvalue' 'auth-id' '12345' 'xxxxxxxx'
-
-        Removes a TXT record using a standard string object for CDPasswordInsecure.
     #>
 }
 
@@ -187,7 +177,7 @@ function Save-DnsTxt {
         [string]$CDUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$CDPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$CDPasswordInsecure,
         [switch]$CDPollPropagation,
         [int]$CDPollTimeout=300,
@@ -239,10 +229,10 @@ function Save-DnsTxt {
         The username or id for the account logging in.
 
     .PARAMETER CDPassword
-        The password associated with your username. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        The password associated with your username.
 
     .PARAMETER CDPasswordInsecure
-        The password associated with your username. This standard String version can be used on any OS.
+        (DEPRECATED) The password associated with your username.
 
     .PARAMETER CDPollPropagation
         If specified, this will cause the Save method to block until each affected zone has updated its nameservers by querying the API for their status.
@@ -258,11 +248,6 @@ function Save-DnsTxt {
         PS C:\>Save-DnsTxt 'auth-id' '12345' $pass
 
         Saves TXT records using a securestring object for CDPassword.
-
-    .EXAMPLE
-        Save-DnsTxt 'auth-id' '12345' 'xxxxxxxx'
-
-        Saves TXT records using a standard string object for CDPasswordInsecure.
     #>
 }
 
@@ -284,7 +269,7 @@ function Get-CDCommonBody {
         [string]$CDUsername,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$CDPassword,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$CDPasswordInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraConnectParams
@@ -292,7 +277,7 @@ function Get-CDCommonBody {
 
     # decrypt the secure password so we can add it to the querystring
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $CDPasswordInsecure = (New-Object PSCredential "user",$CDPassword).GetNetworkCredential().Password
+        $CDPasswordInsecure = [pscredential]::new('a',$CDPassword).GetNetworkCredential().Password
     }
 
     $body = @{
@@ -326,15 +311,15 @@ function Find-CDZone {
     for ($i=0; $i -lt ($pieces.Count-1); $i++) {
         $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
         Write-Debug "Checking $zoneTest"
-        try {
-            $response = Invoke-CDAPI $CommonBody "/get-zone-info.json?&domain-name=$zoneTest"
+        $response = Invoke-CDAPI $CommonBody "/get-zone-info.json?&domain-name=$zoneTest"
 
-            # check for results
-            if ($response) {
-                $script:CDRecordZones.$RecordName = $response.name
-                return $response.name
-            }
-        } catch { Write-Debug ($_.Exception.Message) }
+        # check for results
+        if ($response.name) {
+            $script:CDRecordZones.$RecordName = $response.name
+            return $response.name
+        } elseif ($response.statusDescription -ne 'Missing domain-name') {
+            throw "ClouDNS API Error: $($response.statusDescription)"
+        }
     }
 
     throw "No zone found for $RecordName"
@@ -353,32 +338,30 @@ function Get-CDTxtRecord {
         [hashtable]$CommonBody
     )
 
-    try {
-        Write-Debug "Fetching TXT records for $RecordShortName in $ZoneName"
-        $response = Invoke-CDAPI $CommonBody "/records.json?domain-name=$ZoneName&type=TXT&host=$RecordShortName"
+    Write-Debug "Fetching TXT records for $RecordShortName in $ZoneName"
+    $response = Invoke-CDAPI $CommonBody "/records.json?domain-name=$ZoneName&type=TXT&host=$RecordShortName"
 
-        # ClouDNS made some weird choices here for how they return data vs an empty result.
-        # The docs claim the response will be an array with records or presumably an empty
-        # array if there are no results. However, an array is *only* returned when there are
-        # no results. When there are results, it's returned as a dictionary of dictionaries
-        # instead of an array of dictionaries. Here's an example.
-        #
-        # {
-        #   "131173240": {"id":"131173240","type":"TXT","host":"test","record":"asdf"},
-        #   "131173243": {"id":"131173243","type":"TXT","host":"test","record":"qwer"}
-        # }
+    # ClouDNS made some weird choices here for how they return data vs an empty result.
+    # The docs claim the response will be an array with records or presumably an empty
+    # array if there are no results. However, an array is *only* returned when there are
+    # no results. When there are results, it's returned as a dictionary of dictionaries
+    # instead of an array of dictionaries. Here's an example.
+    #
+    # {
+    #   "131173240": {"id":"131173240","type":"TXT","host":"test","record":"asdf"},
+    #   "131173243": {"id":"131173243","type":"TXT","host":"test","record":"qwer"}
+    # }
 
-        if (-not $response -or $response -is [array]) { return $null }
-        else {
-            # pull out all of the inner results
-            $recs = $response | Get-Member -MemberType NoteProperty | ForEach-Object { $response.($_.name) }
+    if (-not $response -or $response -is [array]) { return $null }
+    else {
+        # pull out all of the inner results
+        $recs = $response | Get-Member -MemberType NoteProperty | ForEach-Object { $response.($_.name) }
 
-            # return only the record that matches the value we're looking for
-            # which will return an empty set if not found
-            Write-Debug "Checking for $TxtValue in the results"
-            return ($recs | Where-Object { $_.record -eq $TxtValue })
-        }
-    } catch { throw }
+        # return only the record that matches the value we're looking for
+        # which will return an empty set if not found
+        Write-Debug "Checking for $TxtValue in the results"
+        return ($recs | Where-Object { $_.record -eq $TxtValue })
+    }
 }
 
 function Test-CDIsUpdated {
@@ -402,21 +385,22 @@ function Invoke-CDAPI {
         [Parameter(Mandatory,Position=0)]
         [hashtable]$body,
         [Parameter(Position=1)]
-        [string]$QueryAdditions,
+        [string]$QueryAdditions='',
         [Microsoft.PowerShell.Commands.WebRequestMethod]$Method=([Microsoft.PowerShell.Commands.WebRequestMethod]::Get)
     )
 
     # ClouDNS's API is one that always returns HTTP 200 even on failure. So we're going to wrap it
     # and throw errors when we get a JSON error response.
 
-    $apiBase = 'https://api.cloudns.net/dns'
-    if ($QueryAdditions) { $apiBase += $QueryAdditions }
-
-    $response = Invoke-RestMethod $apiBase -Body $body -Method $Method @script:UseBasic -EA Stop
-
-    if ($response.status -and $response.status -eq 'failed') {
-        throw "ClouDNS API Error: $($response.statusDescription)"
+    $queryParams = @{
+        Uri = 'https://api.cloudns.net/dns{0}' -f $QueryAdditions
+        Method = $Method
+        Body = $body
+        Verbose = $false
+        ErrorAction = 'Stop'
     }
+    Write-Debug "$($Method.ToString().ToUpper()) $($queryParams.Uri)"
+    $response = Invoke-RestMethod @queryParams @script:UseBasic
 
     return $response
 }

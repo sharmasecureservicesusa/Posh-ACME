@@ -16,7 +16,7 @@ function Register-ArgCompleters {
             [Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
         }
     }
-    $PluginCommands = 'New-PACertificate','New-PAOrder','Set-PAOrder','Get-PAPlugin','Publish-Challenge','Save-Challenge','Unpublish-Challenge'
+    $PluginCommands = 'New-PACertificate','New-PAOrder','Set-PAOrder','Get-PAPlugin','Publish-Challenge','Save-Challenge','Unpublish-Challenge','Publish-DnsPersistChallenge','Unpublish-DnsPersistChallenge'
     Register-ArgumentCompleter -CommandName $PluginCommands -ParameterName 'Plugin' -ScriptBlock $PluginNameCompleter
 
     # Account ID
@@ -37,7 +37,8 @@ function Register-ArgCompleters {
     $KeyLengthCompleter = {
         param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)
 
-        $commonLengths = '2048','3072','4096','ec-256','ec-384'
+        # Account and certificate keys share the same supported algorithm choices.
+        $commonLengths = '2048','3072','4096','ec-256','ec-384','ec-521','ml-dsa-44','ml-dsa-65','ml-dsa-87'
         $commonLengths | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
             [Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
         }
@@ -139,5 +140,19 @@ function Register-ArgCompleters {
 
     $DirNameCommands = 'Get-PAServer','Set-PAServer','Remove-PAServer'
     Register-ArgumentCompleter -CommandName $DirNameCommands -ParameterName 'Name' -ScriptBlock $DirNameCompleter
+
+    # (Order)Profile
+    $OrderProfileCompleter = {
+        param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)
+
+        # grab the existing server folders to sort through
+        $choices = (Get-PAProfile).Profile
+        $choices | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+            [Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }
+    }
+
+    $OrderProfileCommands = 'Get-PAProfile','New-PAOrder', 'Set-PAOrder','New-PACertificate'
+    Register-ArgumentCompleter -CommandName $OrderProfileCommands -ParameterName 'Profile' -ScriptBlock $OrderProfileCompleter
 
 }

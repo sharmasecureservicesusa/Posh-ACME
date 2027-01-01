@@ -11,7 +11,7 @@ function Add-DnsTxt {
         [string]$DMEKey,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$DMESecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$DMESecretInsecure,
         [switch]$DMEUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
@@ -20,7 +20,7 @@ function Add-DnsTxt {
 
     # convert the secure secret to a normal string
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DMESecretInsecure = (New-Object PSCredential ("user", $DMESecret)).GetNetworkCredential().Password
+        $DMESecretInsecure = [pscredential]::new('a',$DMESecret).GetNetworkCredential().Password
     }
 
     $apiBase = 'https://api.dnsmadeeasy.com/V2.0/dns/managed'
@@ -35,7 +35,7 @@ function Add-DnsTxt {
     }
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     $recRoot = "$apiBase/$zoneID/records"
 
@@ -80,10 +80,10 @@ function Add-DnsTxt {
         The DNS Made Easy API key for your account.
 
     .PARAMETER DMESecret
-        The DNS Made Easy API secret key for your account. This SecureString version should only be used on Windows.
+        The DNS Made Easy API secret key for your account.
 
     .PARAMETER DMESecretInsecure
-        The DNS Made Easy API secret key for your account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The DNS Made Easy API secret key for your account.
 
     .PARAMETER DMEUseSandbox
         If specified, all commands will run against the DNS Made Easy sandbox API endpoint. This is generally only used for testing the plugin.
@@ -110,7 +110,7 @@ function Remove-DnsTxt {
         [string]$DMEKey,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$DMESecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$DMESecretInsecure,
         [switch]$DMEUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
@@ -119,7 +119,7 @@ function Remove-DnsTxt {
 
     # convert the secure secret to a normal string
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DMESecretInsecure = (New-Object PSCredential ("user", $DMESecret)).GetNetworkCredential().Password
+        $DMESecretInsecure = [pscredential]::new('a',$DMESecret).GetNetworkCredential().Password
     }
 
     $apiBase = 'https://api.dnsmadeeasy.com/V2.0/dns/managed'
@@ -134,7 +134,7 @@ function Remove-DnsTxt {
     }
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     $recRoot = "$apiBase/$zoneID/records"
 
@@ -181,10 +181,10 @@ function Remove-DnsTxt {
         The DNS Made Easy API key for your account.
 
     .PARAMETER DMESecret
-        The DNS Made Easy API secret key for your account. This SecureString version should only be used on Windows.
+        The DNS Made Easy API secret key for your account.
 
     .PARAMETER DMESecretInsecure
-        The DNS Made Easy API secret key for your account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The DNS Made Easy API secret key for your account.
 
     .PARAMETER DMEUseSandbox
         If specified, all commands will run against the DNS Made Easy sandbox API endpoint. This is generally only used for testing the plugin.

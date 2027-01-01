@@ -5,20 +5,69 @@ function Get-PAPluginArgs {
         [Parameter(Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
         [string]$MainDomain,
         [Parameter(ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name
     )
 
     Begin {
-        # Make sure we have an account configured
-        if (-not ($acct = Get-PAAccount)) {
-            try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-            catch { $PSCmdlet.ThrowTerminatingError($_) }
+        try {
+            # Make sure we have an account configured
+            if (-not ($acct = Get-PAAccount)) {
+                throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
+            }
+        }
+        catch { $PSCmdlet.ThrowTerminatingError($_) }
+
+        function SecureDeserialize {
+            [CmdletBinding()]
+            param(
+                [object]$SafeVal,
+                [hashtable]$EncParam
+            )
+
+            if ($SafeVal -is [pscustomobject]) {
+                if ($SafeVal.origType) {
+                    if ('pscredential' -eq $SafeVal.origType) {
+                        try {
+                            return [pscredential]::new(
+                                $SafeVal.user,($SafeVal.pass | ConvertTo-SecureString @EncParam -EA Stop)
+                            )
+                        } catch {
+                            Write-Debug ($_.ScriptStackTrace)
+                            throw
+                        }
+                    }
+                    elseif ('securestring' -eq $SafeVal.origType) {
+                        try {
+                            return $SafeVal.value | ConvertTo-SecureString @EncParam -EA Stop
+                        } catch {
+                            Write-Debug ($_.ScriptStackTrace)
+                            throw
+                        }
+                    }
+                } else {
+                    Write-Debug "PluginArg deserialized as custom object we don't recognize. Treating as hashtable."
+                    # We're going to assume all custom objects that don't have an 'origType' property
+                    # were hashtables that we can safely convert back.
+                    $subHT = @{}
+                    foreach ($subprop in $SafeVal.PSObject.Properties) {
+                        $subHT[$subprop.Name] = $subprop.Value
+                    }
+                    return $subHT
+                }
+            }
+            elseif ($SafeVal -is [array]) {
+                $converted = foreach ($val in $SafeVal) { SecureDeserialize $val $EncParam }
+                return $converted
+            }
+            else {
+                return $SafeVal
+            }
         }
     }
 
     Process {
-        trap { $PSCmdlet.ThrowTerminatingError($PSItem) }
+        trap { $PSCmdlet.WriteError($_); return }
 
         # try to find an order using the specified parameters
         $order = Get-PAOrder @PSBoundParameters
@@ -42,78 +91,21 @@ function Get-PAPluginArgs {
             # drop support for PS 5.1.
             $pDataSafe = Get-Content $pDataFile -Raw -Encoding utf8 -EA Ignore | ConvertFrom-Json
 
-            # determine whether we're using a custom key
-            $encParam = @{}
-            if (-not [String]::IsNullOrEmpty($acct.sskey)) {
-                $encParam.Key = $acct.sskey | ConvertFrom-Base64Url -AsByteArray
-            }
+            # get the encryption parameter
+            $encParam = Get-EncryptionParam -Account $acct -EA Stop
 
             # Convert it to a hashtable and do our custom deserialization on SecureString
             # and PSCredential objects.
             foreach ($prop in $pDataSafe.PSObject.Properties) {
-                if ($prop.TypeNameOfValue -eq 'System.Management.Automation.PSCustomObject') {
-                    if ($prop.Value.origType) {
-                        if ('pscredential' -eq $prop.Value.origType) {
-                            $pData[$prop.Name] = [pscredential]::new(
-                                $prop.Value.user,($prop.Value.pass | ConvertTo-SecureString @encParam)
-                            )
-                        }
-                        elseif ('securestring' -eq $prop.Value.origType) {
-                            $pData[$prop.Name] = $prop.Value.value | ConvertTo-SecureString @encParam
-                        }
-                    }
-                    else {
-                        Write-Debug "PluginArg $($prop.Name) deserialized as custom object we don't recognize. Treating as hashtable."
-                        # We're going to assume all custom objects that don't have an 'origType' property
-                        # were hashtables that we can safely convert back.
-                        $subHT = @{}
-                        foreach ($subprop in $prop.Value.PSObject.Properties) {
-                            $subHT[$subprop.Name] = $subprop.Value
-                        }
-                        $pData[$prop.Name] = $subHT
-                    }
-                }
-                else {
-                    $pData[$prop.Name] = $prop.Value
+                try {
+                    $pData[$prop.Name] = SecureDeserialize $prop.Value $encParam
+                } catch {
+                    Write-Debug ($_.Exception.Message)
+                    Write-Warning "Failed to deserialize plugin argument '$($prop.Name)'. You may need to reset the PluginArgs for this order."
                 }
             }
         }
 
         $pData
     }
-
-    <#
-    .SYNOPSIS
-        Retrieve the plugin args for the current or specified order.
-
-    .DESCRIPTION
-        An easy way to recall the plugin args used for a given order.
-
-    .PARAMETER MainDomain
-        The primary domain for the order. For a SAN order, this was the first domain in the list when creating the order.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain.
-
-    .EXAMPLE
-        Get-PAPluginArgs
-
-        Retrieve the plugin args for the current order.
-
-    .EXAMPLE
-        Get-PAPluginArgs -Name myorder
-
-        Retrieve the plugin args for the specified order.
-
-    .EXAMPLE
-        Get-PAOrder -Name myorder | Get-PAPluginArgs
-
-        Retrieve the plugin args for the order passed via the pipeline.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Gew-PAOrder
-    #>
 }

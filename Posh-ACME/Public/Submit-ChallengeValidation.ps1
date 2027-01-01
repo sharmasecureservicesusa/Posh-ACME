@@ -9,7 +9,7 @@ function Submit-ChallengeValidation {
     # - publish challenges for any pending authorizations in the Order
     # - notify ACME server to validate those challenges
     # - wait until the validations are complete (good or bad)
-    # - unpublish the challenges that were published
+    # - unpublish the non-persistent challenges that were published
     # - return the updated order if successful, otherwise throw
 
     Begin {
@@ -62,7 +62,6 @@ function Submit-ChallengeValidation {
         # records for any that are still pending.
 
         $allAuths = @($Order | Get-PAAuthorization)
-        $published = @()
 
         # fill out the order's Plugin attribute so there's a value for each authorization
         if (-not $Order.Plugin) {
@@ -89,34 +88,126 @@ function Submit-ChallengeValidation {
         # import existing args
         $PluginArgs = Get-PAPluginArgs -Name $Order.Name
 
-        # loop through the authorizations looking for challenges to validate
+        # validate any pre-authorization ancestor domains before publishing anything
+        $persistAncestors = @()
+        if ($PluginArgs.PersistAncestor) {
+            try {
+                if ($Order.DnsVariant -ne 'dns-persist-01') {
+                    throw "PersistAncestor requires the order DnsVariant to be 'dns-persist-01'."
+                }
+                if ($PluginArgs.PublishPersist) {
+                    throw "PersistAncestor cannot be combined with PublishPersist. Ancestor records must be created manually."
+                }
+                $persistAncestors = @($PluginArgs.PersistAncestor | ConvertTo-PersistAncestor)
+            } catch { $PSCmdlet.ThrowTerminatingError($_) }
+        }
+
+        # loop through the authorizations looking for challenges to publish and validate
+        $published = @()
+        $toValidate = @()
+        $sleepForPersist = $false
         for ($i=0; $i -lt $allAuths.Count; $i++) {
 
+            $pubParams = $null
             $auth = $allAuths[$i]
+
+            # select the nearest ancestor for DNS identifiers. IP identifiers can't use one.
+            # Reset each iteration so a previous identifier's value doesn't carry over.
+            $persistAncestor = $null
+            if ($persistAncestors.Count -gt 0 -and $auth.identifier.type -ne 'ip') {
+                $persistAncestor = Get-PersistAncestor $auth.DNSId $persistAncestors
+                if (-not $persistAncestor) {
+                    Write-Warning "No PersistAncestor value matches '$($auth.DNSId)'. No ancestorDomain will be sent, so validation will use the identifier's own record."
+                }
+            }
+            # the ancestor record is what gets checked when one applies
+            $expiryId = if ($persistAncestor) { $persistAncestor } else { $auth.fqdn }
+
+            # warn about cached persist records that are expiring, even if this auth is already valid
+            if ($Order.DnsVariant -eq 'dns-persist-01') {
+                $persistChal = $auth.challenges | Where-Object { $_.type -eq 'dns-persist-01' } | Select-Object -First 1
+                if ($persistChal) {
+                    $persistIssuer = Get-IssuerFromChallenge $persistChal
+                    if ($persistIssuer) {
+                        Test-PersistUntilExpiry -Identifier $expiryId -IssuerDomainName $persistIssuer
+                    }
+                }
+            }
+
             if ($auth.status -eq 'pending') {
 
-                # Determine which challenge to publish based on the plugin type
+                # Determine which challenge to publish based on the plugin type and check
+                # for any alternate DNS challenge preference specified in the order
                 $chalType = $script:Plugins.($Order.Plugin[$i]).ChallengeType
+                if ($chalType -eq 'dns-01' -and $Order.DnsVariant -and $Order.DnsVariant -ne 'dns-01') {
+                    $chalType = $Order.DnsVariant
+                    Write-Verbose "Using alternate DNS challenge type '$chalType' for $($auth.fqdn) based on order preference."
+                }
                 $challenge = $auth.challenges | Where-Object { $_.type -eq $chalType }
                 if (-not $challenge) {
-                    throw "$($auth.fqdn) authorization contains no challenges that match $($Order.Plugin[$i]) plugin type, $chalType"
+                    try {
+                        throw "$($auth.fqdn) authorization contains no challenges that match $chalType"
+                    } catch { $PSCmdlet.ThrowTerminatingError($_) }
                 }
 
-                if ($Order.UseSerialValidation) {
-                    # Publish and validate each challenge separately
+                if ($chalType -eq 'dns-persist-01') {
+                    # publish the persist record if requested
+                    if ($PluginArgs.PublishPersist) {
+                        $issuer = Get-IssuerFromChallenge $challenge
+                        if (-not $issuer) {
+                            try {
+                                throw "Unable to determine issuer domain name from dns-persist-01 challenge."
+                            } catch { $PSCmdlet.ThrowTerminatingError($_) }
+                        }
+                        $pubParams = @{
+                            Domain           = $auth.fqdn # this includes wildcard prefixes which will get automatically handled
+                            Account          = $acct
+                            IssuerDomainName = $issuer
+                            Plugin           = $Order.Plugin[$i]
+                            PluginArgs       = $PluginArgs
+                        }
+                        try {
+                            Publish-DnsPersistChallenge @pubParams
+                            $sleepForPersist = $true
+                        } catch { throw }
+                    }
+                } else {
+                    # publish standard challenge
+                    $pubParams = @{
+                        Domain = $auth.DNSId
+                        Account = $acct
+                        Token = $challenge.token
+                        Plugin = $Order.Plugin[$i]
+                        PluginArgs = $PluginArgs
+                        DnsAlias = $Order.DnsAlias[$i]
+                    }
+                    if ($Order.DnsVariant) { $pubParams.DnsVariant = $Order.DnsVariant }
                     try {
-                        Publish-Challenge $auth.DNSId $acct $challenge.token $Order.Plugin[$i] $PluginArgs -DnsAlias $Order.DnsAlias[$i]
-                        Save-Challenge $Order.Plugin[$i] $PluginArgs
+                        Publish-Challenge @pubParams
+                        # save the params to unpublish later
+                        $published += $pubParams
+                    } catch { throw }
+                }
 
-                        # sleep while DNS changes propagate if it was a DNS challenge that was published
-                        if ($Order.DnsSleep -gt 0 -and 'dns-01' -eq $chalType) {
+                # ancestorDomain is only ever sent with dns-persist-01 challenges
+                $ancestorDomain = if ($chalType -eq 'dns-persist-01') { $persistAncestor } else { $null }
+
+                if ($Order.UseSerialValidation) {
+                    # save and validate the challenge before moving on to the next
+                    try {
+                        if ($chalType -ne 'dns-persist-01') {
+                            Save-Challenge -Plugin $pubParams.Plugin -PluginArgs $PluginArgs
+                        }
+
+                        # sleep while DNS changes propagate if a DNS challenge was published
+                        if ($chalType -like 'dns-*' -and $Order.DnsSleep -gt 0 -and $pubParams) {
                             Write-Verbose "Sleeping for $($Order.DnsSleep) seconds while DNS change(s) propagate"
                             Start-SleepProgress $Order.DnsSleep -Activity "Waiting for DNS to propagate"
                         }
 
                         # ask the server to validate the challenge
                         Write-Verbose "Requesting challenge validation"
-                        $challenge.url | Send-ChallengeAck -Account $acct
+                        $challenge.url | Send-ChallengeAck -Account $acct -AncestorDomain $ancestorDomain
 
                         # and wait for it to succeed or fail
                         Wait-AuthValidation $auth.location $Order.ValidationTimeout
@@ -125,29 +216,19 @@ function Submit-ChallengeValidation {
                         $PSCmdlet.ThrowTerminatingError($_)
                     }
                     finally {
-                        Unpublish-Challenge $auth.DNSId $acct $challenge.token $Order.Plugin[$i] $PluginArgs -DnsAlias $Order.DnsAlias[$i]
-                        Save-Challenge $Order.Plugin[$i] $PluginArgs
-                    }
-                }
-                else {
-                    try {
-                        # Publish each challenge
-                        Publish-Challenge $auth.DNSId $acct $challenge.token $Order.Plugin[$i] $PluginArgs -DnsAlias $Order.DnsAlias[$i]
-
-                        # save the details of what we published for validation and cleanup later
-                        $published += @{
-                            identifier = $auth.DNSId
-                            fqdn = $auth.fqdn
-                            authUrl = $auth.location
-                            plugin = $Order.Plugin[$i]
-                            chalType = $chalType
-                            chalToken = $challenge.token
-                            chalUrl = $challenge.url
-                            DNSAlias = $Order.DnsAlias[$i]
+                        # always try to cleanup non-persistent challenges
+                        if ($chalType -ne 'dns-persist-01') {
+                            Unpublish-Challenge @pubParams
+                            Save-Challenge -Plugin $pubParams.Plugin -PluginArgs $PluginArgs
                         }
                     }
-                    catch {
-                        $PSCmdlet.ThrowTerminatingError($_)
+                } else {
+                    # save the details we'll need later for batch validation
+                    $toValidate += @{
+                        chalType = $chalType
+                        chalUrl = $challenge.url
+                        authUrl = $auth.location
+                        ancestorDomain = $ancestorDomain
                     }
                 }
 
@@ -157,89 +238,56 @@ function Submit-ChallengeValidation {
                 continue
             } else {
                 #status invalid, revoked, deactivated, or expired
-                throw "$($auth.fqdn) authorization status is '$($auth.status)'. Create a new order and try again."
+                try {
+                    throw "$($auth.fqdn) authorization status is '$($auth.status)'. Create a new order and try again."
+                } catch { $PSCmdlet.ThrowTerminatingError($_) }
             }
         }
 
-        if (-not $Order.UseSerialValidation) {
-            try {
-                # if we published any records, now we need to save them, wait for DNS
-                # to propagate, and notify the server it can perform the validation
-                if ($published.Count -gt 0) {
+        if ($Order.UseSerialValidation) {
+            # nothing left to do
+            return
+        }
 
-                    # grab the set of unique plugins that were used to publish challenges
-                    $uniquePluginsUsed = $published.plugin | Sort-Object -Unique
-
-                    # call the Save function for each plugin used
-                    $uniquePluginsUsed | ForEach-Object {
-                        Save-Challenge $_ $PluginArgs
-                    }
-
-                    # sleep while DNS changes propagate if there were DNS challenges published
-                    $uniqueChalTypes = $script:Plugins[$uniquePluginsUsed].ChallengeType
-                    if ($Order.DnsSleep -gt 0 -and 'dns-01' -in $uniqueChalTypes) {
-                        Write-Verbose "Sleeping for $($Order.DnsSleep) seconds while DNS change(s) propagate"
-                        Start-SleepProgress $Order.DnsSleep -Activity "Waiting for DNS to propagate"
-                    }
-
-                    # ask the server to validate the challenges
-                    Write-Verbose "Requesting challenge validations"
-                    $published.chalUrl | Send-ChallengeAck -Account $acct
-
-                    # and wait for them to succeed or fail
-                    Wait-AuthValidation @($published.authUrl) $Order.ValidationTimeout
-                }
-            }
-            catch {
-                $PSCmdlet.ThrowTerminatingError($_)
-            }
-            finally {
-                # always cleanup the challenges that were published
-                $published | ForEach-Object {
-                    Unpublish-Challenge $_.identifier $acct $_.chalToken $_.plugin $PluginArgs -DnsAlias $_.DNSAlias
-                }
-
-                # save the cleanup changes
+        try {
+            # save the non-persistent challenges we published
+            if ($published.Count -gt 0) {
                 $published.plugin | Sort-Object -Unique | ForEach-Object {
-                    Save-Challenge $_ $PluginArgs
+                    Save-Challenge -Plugin $_ -PluginArgs $PluginArgs
                 }
+            }
+
+            # sleep while DNS changes propagate if there were DNS challenges published
+            if ($Order.DnsSleep -gt 0 -and $toValidate.chalType -match '^dns-' -and
+                ($published.Count -gt 0 -or $sleepForPersist)
+            ) {
+                Write-Verbose "Sleeping for $($Order.DnsSleep) seconds while DNS change(s) propagate"
+                Start-SleepProgress $Order.DnsSleep -Activity "Waiting for DNS to propagate"
+            }
+
+            # ask the server to validate the challenges
+            Write-Verbose "Requesting challenge validations"
+            foreach ($tv in $toValidate) {
+                $tv.chalUrl | Send-ChallengeAck -Account $acct -AncestorDomain $tv.ancestorDomain
+            }
+
+            # and wait for them to succeed or fail
+            Wait-AuthValidation @($toValidate.authUrl) $Order.ValidationTimeout
+        }
+        catch {
+            $PSCmdlet.ThrowTerminatingError($_)
+        }
+        finally {
+            # always try to cleanup non-persistent challenges
+            $published | ForEach-Object {
+                Unpublish-Challenge @_
+            }
+
+            # save the cleanup changes
+            $published.plugin | Sort-Object -Unique | ForEach-Object {
+                Save-Challenge -Plugin $_ -PluginArgs $PluginArgs
             }
         }
 
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Respond to authorization challenges for an ACME order and wait for the ACME server to validate them.
-
-    .DESCRIPTION
-        An ACME order contains an authorization object for each domain in the order. The client must complete at least one of a set of challenges for each authorization in order to prove they own the domain. Once complete, the client asks the server to validate each challenge and waits for the server to do so and update the authorization status.
-
-    .PARAMETER Order
-        The ACME order to perform the validations against. The order object must be associated with the currently active ACME account.
-
-    .EXAMPLE
-        Submit-ChallengeValidation
-
-        Begin challenge validation on the current order.
-
-    .EXAMPLE
-        Get-PAOrder | Submit-ChallengeValidation
-
-        Begin challenge validation on the current order.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAOrder
-
-    .LINK
-        New-PAOrder
-
-    #>
 }

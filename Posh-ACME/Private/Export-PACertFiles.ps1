@@ -45,20 +45,11 @@ function Export-PACertFiles {
                 $response = Invoke-ACME $header ([String]::Empty) $acct -EA Stop
             } catch { throw }
 
-            $pems = Split-PemChain -ChainBytes $response.Content
+            $pems = @(Split-PemChain -ChainBytes $response.Content)
 
             # Do some basic validation to make sure we got what we were expecting.
-            $cert = Import-Pem -InputString ($pems[0] -join "`n")
-            $altNames = $cert.GetSubjectAlternativeNames() | ForEach-Object {
-                if ($_[0] -eq [Org.BouncyCastle.Asn1.X509.GeneralName]::DnsName) {
-                    # second index is the actual DNS name
-                    $_[1]
-                }
-                elseif ($_[0] -eq [Org.BouncyCastle.Asn1.X509.GeneralName]::IPAddress) {
-                    # second index is a IP hex string like "#01010101" that we need to parse
-                    ([ipaddress]([byte[]] -split ($_[1].Substring(1) -replace '..', '0x$& '))).ToString()
-                }
-            }
+            $certDetail = Get-CertDetail -Pem ($pems[0] -join "`n")
+            $altNames = $certDetail.AllSANs
             Write-Debug "SANs in downloaded cert: $(($altNames -join ', '))"
             $orderNames = @($Order.MainDomain) + @($Order.SANs)
             $orderNames | ForEach-Object {
@@ -77,7 +68,11 @@ function Export-PACertFiles {
 
             # write the primary chain as chain0.cer
             $chain0File = Join-Path $Order.Folder 'chain0.cer'
-            Export-Pem ($pems[1..($pems.Count-1)] | ForEach-Object {$_}) $chain0File
+            # Standalone certificates may have no issuer certificates to export.
+            $chainLines = if ($pems.Count -gt 1) {
+                $pems[1..($pems.Count-1)] | ForEach-Object {$_}
+            } else { [string]::Empty }
+            Export-Pem $chainLines $chain0File
 
             # check for alternate chain header links
             $links = @(Get-AlternateLinks $response.Headers)
@@ -91,16 +86,25 @@ function Export-PACertFiles {
                 try {
                     $response = Invoke-ACME $header ([String]::Empty) $acct -EA Stop
                 } catch {throw}
-                $pems = Split-PemChain -ChainBytes $response.Content
+                $pems = @(Split-PemChain -ChainBytes $response.Content)
 
                 # write additional chain files as chain1.cer,chain2.cer,etc.
                 $altChainFile = Join-Path $Order.Folder "chain$($i+1).cer"
-                Export-Pem ($pems[1..($pems.Count-1)] | ForEach-Object {$_}) $altChainFile
+                $chainLines = if ($pems.Count -gt 1) {
+                    $pems[1..($pems.Count-1)] | ForEach-Object {$_}
+                } else { [string]::Empty }
+                Export-Pem $chainLines $altChainFile
             }
         }
         else {
             Write-Warning "Order has expired. Unable to re-download cert/chain files. Using cached copies."
             $chain0File = Join-Path $Order.Folder 'chain0.cer'
+
+            # if the chain0 file doesn't exist, it means this config was likely recently
+            # upgraded from 3.x. So we'll just fake it by copying the current chain.cer to chain0.cert
+            if (-not (Test-Path $chain0File -PathType Leaf)) {
+                Copy-Item $chainFile $chain0File
+            }
         }
 
         # try to find the chain file matching the preferred issuer if specified
@@ -108,7 +112,7 @@ function Export-PACertFiles {
             $chainIssuers = Get-ChainIssuers $Order.Folder
             Write-Debug ($chainIssuers | ConvertTo-Json)
             $selectedChainFile = $chainIssuers |
-                Where-Object { $_.issuer -eq $order.PreferredChain } |
+                Where-Object { $order.PreferredChain -in @($_.issuer) } |
                 Sort-Object index |
                 Select-Object -First 1 -Expand filePath
             Write-Debug "Preferred chain, $($order.PreferredChain), matched: $selectedChainFile"
@@ -145,6 +149,12 @@ function Export-PACertFiles {
             OutputFile   = $pfxFile;
             FriendlyName = $Order.FriendlyName;
             PfxPass      = $Order.PfxPass;
+        }
+        if ($Order.UseModernPfxEncryption) {
+            $pfxParams.UseModernPfxEncryption = $true
+        }
+        if ($Order.UsePfxDerEncoding) {
+            $pfxParams.UsePfxDerEncoding = $true
         }
         Export-CertPfx @pfxParams
         $pfxParams.OutputFile = $pfxFullFile

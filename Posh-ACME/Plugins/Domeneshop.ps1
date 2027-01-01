@@ -11,7 +11,7 @@ function Add-DnsTxt {
         [string]$DomeneshopToken,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$DomeneshopSecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$DomeneshopSecretInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -24,7 +24,7 @@ function Add-DnsTxt {
     try { $oDomain = Find-DomeneshopZone -RecordName $RecordName -apiAuthorization $Private:apiAuthorization } catch { throw }
     Write-Debug ("Found zone {0} with id {1}" -f $oDomain.domain, $oDomain.id)
 
-    $recShort = ($RecordName -ireplace [regex]::Escape($oDomain.domain), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($oDomain.domain.TrimEnd('.')))$",''
 
     # search for an existing record
     try { $rec = Get-DomeneshopTxtRecord -RecordShortName $recShort -TxtValue $TxtValue -ZoneID $oDomain.id -apiAuthorization $Private:apiAuthorization } catch { throw }
@@ -62,10 +62,10 @@ function Add-DnsTxt {
         The API-token for the account logging in.
 
     .PARAMETER DomeneshopSecret
-        The API-secret associated with your API-token. This SecureString version should only be used on Windows or PowerShell 6.2+.
+        The API-secret associated with your API-token.
 
     .PARAMETER DomeneshopSecretInsecure
-        The API-secret associated with your API-token. This standard String version can be used on any OS.
+        (DEPRECATED) The API-secret associated with your API-token.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -89,7 +89,7 @@ function Remove-DnsTxt {
         [string]$DomeneshopToken,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$DomeneshopSecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$DomeneshopSecretInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -102,7 +102,7 @@ function Remove-DnsTxt {
     try { $oDomain = Find-DomeneshopZone -RecordName $RecordName -apiAuthorization $Private:apiAuthorization } catch { throw }
     Write-Debug ("Found zone {0} with id {1}" -f $oDomain.domain, $oDomain.id)
 
-    $recShort = ($RecordName -ireplace [regex]::Escape($oDomain.domain), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($oDomain.domain.TrimEnd('.')))$",''
 
     # search for an existing record
     try { $rec = Get-DomeneshopTxtRecord -RecordShortName $recShort -TxtValue $TxtValue -ZoneID $oDomain.id -apiAuthorization $Private:apiAuthorization } catch { throw }
@@ -133,10 +133,10 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER DomeneshopSecret
-        The API-secret associated with your API-token. This SecureString version should only be used on Windows or PowerShell 6.2+.
+        The API-secret associated with your API-token.
 
     .PARAMETER DomeneshopSecretInsecure
-        The API-secret associated with your API-token. This standard String version can be used on any OS.
+        (DEPRECATED) The API-secret associated with your API-token.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -182,7 +182,7 @@ function Get-DomeneshopAuthorization {
         [string]$DomeneshopToken,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=1)]
         [securestring]$DomeneshopSecret,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=1)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=1)]
         [string]$DomeneshopSecretInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraConnectParams
@@ -226,24 +226,23 @@ function Invoke-DomeneshopAPI {
 
     $apiRoot = 'https://api.domeneshop.no/v0/domains'
     if ($QueryAdditions) { $apiRoot += $QueryAdditions }
-    if ($Body) {
-        $response = Invoke-RestMethod  `
-            -Method $Method `
-            -Uri $apiRoot `
-            -Headers $apiAuthorization.Headers `
-            -ContentType "application/json" `
-            -Body $Body `
-            @script:UseBasic `
-            -ErrorAction Stop
+
+    $queryParams = @{
+        Uri = $apiRoot
+        Method = $Method
+        Headers = $apiAuthorization.Headers
+        ContentType = 'application/json'
+        ErrorAction = 'Stop'
+        Verbose = $false
     }
-    else {
-        $response = Invoke-RestMethod  `
-            -Method $Method `
-            -Uri $apiRoot `
-            -Headers $apiAuthorization.Headers `
-            -ContentType "application/json" `
-            @script:UseBasic `
-            -ErrorAction Stop    }
+    Write-Debug ('{0} {1}' -f $queryParams.Method,$queryParams.Uri)
+    if ($Body) {
+        $queryParams.Body = $Body
+        Write-Debug $Body
+    }
+    $response = Invoke-RestMethod @queryParams @script:UseBasic
+
+    Write-Debug "Response: $($response | ConvertTo-Json)"
 
     return $response
 }
@@ -300,6 +299,7 @@ function Get-DomeneshopTxtRecord {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory,Position=0)]
+        [AllowEmptyString()]
         [string]$RecordShortName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
@@ -310,14 +310,14 @@ function Get-DomeneshopTxtRecord {
     )
 
     try {
-        Write-Debug ("Fetching TXT records for {0} in zone id {1}" -f $RecordShortName, $ZoneID)
+        Write-Debug ("Fetching TXT records for '{0}' in zone id {1}" -f $RecordShortName, $ZoneID)
 
         $querystring = ("/{0}/dns" -f $ZoneID)
         $response = Invoke-DomeneshopAPI -apiAuthorization $apiAuthorization -QueryAdditions $querystring | `
             Where-Object -FilterScript { $_.type -ieq 'txt' -and $_.data -eq $TxtValue }
 
-        if (!$response) { Write-Debug ("No TXT record {0} found in zone {1} at Domeneshop" -f $RecordShortName, $ZoneID) }
-        else { Write-Debug ("Found TXT record {0} in zone id {1} at Domeneshop" -f $RecordShortName, $ZoneID) }
+        if (!$response) { Write-Debug ("No TXT record '{0}' found in zone {1} at Domeneshop" -f $RecordShortName, $ZoneID) }
+        else { Write-Debug ("Found TXT record '{0}' in zone id {1} at Domeneshop" -f $RecordShortName, $ZoneID) }
 
         return $response
 

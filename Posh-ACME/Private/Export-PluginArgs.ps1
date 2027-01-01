@@ -26,10 +26,38 @@ function Export-PluginArgs {
         if (-not ($acct = Get-PAAccount)) {
             throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
         }
+
+        function SecureSerialize {
+            [CmdletBinding()]
+            param(
+                [object]$SecVar,
+                [hashtable]$EncParam
+            )
+
+            if ($SecVar -is [securestring]) {
+                return [pscustomobject]@{
+                    origType = 'securestring'
+                    value = $SecVar | ConvertFrom-SecureString @EncParam
+                }
+            } elseif ($SecVar -is [pscredential]) {
+                return [pscustomobject]@{
+                    origType = 'pscredential'
+                    user = $SecVar.Username
+                    pass = $SecVar.Password | ConvertFrom-SecureString @EncParam
+                }
+            } elseif ($SecVar -is [array]) {
+                $safeArray = foreach ($var in $SecVar) { SecureSerialize $var $EncParam }
+                return $safeArray
+            } else {
+                # for now, assume everything else is safe to auto serialize and just
+                # return the original object
+                return $SecVar
+            }
+        }
     }
 
     Process {
-        trap { $PSCmdlet.ThrowTerminatingError($PSItem) }
+        trap { $PSCmdlet.ThrowTerminatingError($_) }
 
         Write-Debug "Exporting plugin args for order '$($Order.Name)' with plugins $($Order.Plugin -join ',')"
 
@@ -48,7 +76,7 @@ function Export-PluginArgs {
         $uniquePlugins = @($Order.Plugin | Sort-Object -Unique)
 
         # Get all of the plugin specific parameter names for the current plugin list
-        $paramNames = foreach ($p in $uniquePlugins) {
+        $paramNames = @(foreach ($p in $uniquePlugins) {
 
             Write-Debug "Attempting to load plugin $p"
 
@@ -73,7 +101,10 @@ function Export-PluginArgs {
                 ($_ -notin $ignoreParams) -and
                 ($true -notin $cmd.Parameters[$_].Attributes.ValueFromRemainingArguments)
             }
-        }
+        })
+
+        # Add the set of plugin-agnostic parameter names
+        $paramNames += 'PublishPersist','PersistAncestor'
 
         # Remove any old args that may conflict with the new ones
         foreach ($key in @($pData.Keys)) {
@@ -93,31 +124,12 @@ function Export-PluginArgs {
         # but we have to pre-serialize things like SecureString and PSCredential
         # first because ConvertTo-Json can't deal with those natively.
 
-        # determine whether we're using a custom key
-        $encParam = @{}
-        if (-not [String]::IsNullOrEmpty($acct.sskey)) {
-            $encParam.Key = $acct.sskey | ConvertFrom-Base64Url -AsByteArray
-        }
+        # get the encryption parameter
+        $encParam = Get-EncryptionParam -Account $acct -EA Stop
 
         $pDataSafe = @{}
         foreach ($key in $pData.Keys) {
-            if ($pData.$key -is [securestring]) {
-                $pDataSafe.$key = [pscustomobject]@{
-                    origType = 'securestring'
-                    value = $pData.$key | ConvertFrom-SecureString @encParam
-                }
-            }
-            elseif ($pData.$key -is [pscredential]) {
-                $pDataSafe.$key = [pscustomobject]@{
-                    origType = 'pscredential'
-                    user = $pData.$key.Username
-                    pass = $pData.$key.Password | ConvertFrom-SecureString @encParam
-                }
-            }
-            else {
-                # for now, assume everything else is safe to auto serialize
-                $pDataSafe.$key = $pData.$key
-            }
+            $pDataSafe.$key = SecureSerialize $pData.$key $encParam
         }
 
         # build the path to the existing plugin data file and export it

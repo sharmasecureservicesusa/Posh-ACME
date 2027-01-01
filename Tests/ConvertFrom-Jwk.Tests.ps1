@@ -2,7 +2,7 @@ Describe "ConvertFrom-Jwk" {
 
     BeforeAll {
         $env:POSHACME_HOME = 'TestDrive:\'
-        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1')
+        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1') -Force
 
         # build some known good sample JWKs
         $rsa2048json = '{"kty":"RSA",' +
@@ -76,6 +76,46 @@ Describe "ConvertFrom-Jwk" {
                 { '{"kty":""}' | ConvertFrom-Jwk }      | Should -Throw
                 { '{"kty":"asdf"}' | ConvertFrom-Jwk }  | Should -Throw
                 { '{"kty":"   "}' | ConvertFrom-Jwk }   | Should -Throw
+            }
+        }
+    }
+
+    Context 'ML-DSA' {
+        It 'Imports <Algorithm> private and public JWKs from objects and JSON' -TestCases @(
+            @{ Algorithm = 'ML-DSA-44' }
+            @{ Algorithm = 'ML-DSA-65' }
+            @{ Algorithm = 'ML-DSA-87' }
+        ) {
+            InModuleScope Posh-ACME -Parameters @{ Algorithm = $Algorithm } {
+                param($Algorithm)
+                $key = New-MLDsaKey -Algorithm $Algorithm -Seed ([byte[]]::new(32))
+                $jwk = $key | ConvertTo-Jwk
+                foreach ($inputJwk in @($key, $jwk, ($jwk | ConvertTo-Json -Compress))) {
+                    $imported = $inputJwk | ConvertFrom-Jwk
+                    $imported | Should -BeOfType 'System.Collections.IDictionary'
+                    $imported.alg | Should -BeExactly $Algorithm
+                    $imported.priv | Should -BeExactly $key.priv
+                    $imported.pub | Should -BeExactly $key.pub
+                }
+
+                $publicJson = $key | ConvertTo-Jwk -PublicOnly -AsJson
+                $public = $publicJson | ConvertFrom-Jwk
+                $public.pub | Should -BeExactly $key.pub
+                $public.Contains('priv') | Should -BeFalse
+            }
+        }
+
+        It 'Rejects invalid and mismatched ML-DSA JWKs' {
+            InModuleScope Posh-ACME {
+                $key = New-MLDsaKey -Algorithm 'ML-DSA-44'
+                $jwk = $key | ConvertTo-Jwk
+                $jwk.alg = 'ML-DSA-99'
+                { $jwk | ConvertFrom-Jwk } | Should -Throw
+                $jwk.alg = 'ML-DSA-44'
+                $jwk.pub = (New-MLDsaKey -Algorithm 'ML-DSA-44').pub
+                { $jwk | ConvertFrom-Jwk } | Should -Throw
+                $jwk.priv = $null
+                { $jwk | ConvertFrom-Jwk } | Should -Throw
             }
         }
     }

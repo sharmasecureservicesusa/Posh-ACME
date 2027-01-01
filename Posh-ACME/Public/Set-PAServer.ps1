@@ -2,18 +2,29 @@ function Set-PAServer {
     [CmdletBinding()]
     param(
         [Parameter(Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidDirUrl $_ -ThrowOnFail})]
+        [ValidateScript({Test-DirUrl $_ -ThrowOnFail})]
         [Alias('location')]
         [string]$DirectoryUrl,
         [Parameter(ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$NewName,
         [Parameter(ValueFromPipelineByPropertyName)]
         [switch]$SkipCertificateCheck,
         [Parameter(ValueFromPipelineByPropertyName)]
         [switch]$DisableTelemetry,
+        [switch]$UseAltAccountRefresh,
+        [switch]$DisableARI,
+        [switch]$IgnoreContact,
+        [AllowNull()]
+        [AllowEmptyString()]
+        [ValidateScript({[string]::IsNullOrEmpty($_) -or (Test-KeyLength $_ -ThrowOnFail)})]
+        [string]$AccountKeyLength,
+        [AllowNull()]
+        [AllowEmptyString()]
+        [ValidateScript({[string]::IsNullOrEmpty($_) -or (Test-KeyLength $_ -ThrowOnFail)})]
+        [string]$CertKeyLength,
         [switch]$NoRefresh,
         [switch]$NoSwitch
     )
@@ -70,6 +81,11 @@ function Set-PAServer {
                     Folder = Join-Path (Get-ConfigRoot) $Name
                     DisableTelemetry = $DisableTelemetry.IsPresent
                     SkipCertificateCheck = $SkipCertificateCheck.IsPresent
+                    UseAltAccountRefresh = $UseAltAccountRefresh.IsPresent
+                    DisableARI = $DisableARI.IsPresent
+                    IgnoreContact = $IgnoreContact.IsPresent
+                    AccountKeyLength = $null
+                    CertKeyLength = $null
                     newAccount = $null
                     newOrder = $null
                     newNonce = $null
@@ -77,6 +93,27 @@ function Set-PAServer {
                     revokeCert = $null
                     meta = $null
                     nonce = $null
+                }
+
+                # If UseAltAccountRefresh wasn't specified, set it to true by default
+                # for CAs we know have problems like Google, SSL.com, and DigiCert
+                if (-not $PSBoundParameters.ContainsKey('UseAltAccountRefresh') -and
+                    ($DirectoryUrl -like '*.pki.goog/*' -or
+                     $DirectoryUrl -like '*.ssl.com/*' -or
+                     $DirectoryUrl -like '*.digicert.com/*')
+                ) {
+                    $newDir.UseAltAccountRefresh = $true
+                    $UseAltAccountRefresh = [switch]::Present
+                }
+
+                # If IgnoreContact wasn't specified, set it to true by default
+                # for CAs that don't support the account-level contacts field
+                # such as Let's Encrypt.
+                if (-not $PSBoundParameters.ContainsKey('IgnoreContact') -and
+                    ($DirectoryUrl -like '*.letsencrypt.org/*')
+                ) {
+                    $newDir.IgnoreContact = $true
+                    $IgnoreContact = [switch]::Present
                 }
             }
         }
@@ -97,7 +134,11 @@ function Set-PAServer {
 
         # update the cert validation state before we try to refresh
         if ('SkipCertificateCheck' -in $PSBoundParameters.Keys) {
-            Set-CertValidation $SkipCertificateCheck.IsPresent
+            Set-CertValidation -Skip $SkipCertificateCheck.IsPresent
+        }
+        else {
+            # use the saved value for this server, or the default for a new one
+            Set-CertValidation -Skip ([bool]$newDir.SkipCertificateCheck)
         }
 
         # refresh the server details if they don't already exist or NoRefresh
@@ -121,12 +162,15 @@ function Set-PAServer {
                 }
                 $response = Invoke-WebRequest @iwrSplat @script:UseBasic
             } catch {
+                # put cert validation back the way the current server has it
+                Set-CertValidation ([bool]$curDir.SkipCertificateCheck)
                 $PSCmdlet.ThrowTerminatingError($_)
             }
             try {
                 $dirObj = $response.Content | ConvertFrom-Json
             } catch {
                 Write-Debug "ACME Response: `n$($response.Content)"
+                Set-CertValidation ([bool]$curDir.SkipCertificateCheck)
                 try { throw "ACME response from $($newDir.location) was not valid JSON. Details are in Debug output." }
                 catch { $PSCmdlet.ThrowTerminatingError($_) }
             }
@@ -144,6 +188,12 @@ function Set-PAServer {
             $newDir.revokeCert = $dirObj.revokeCert
             $newDir.meta       = $dirObj.meta
 
+            # check for the renewalInfo field
+            if ($dirObj.renewalInfo) {
+                $newDir | Add-Member 'renewalInfo' $dirObj.renewalInfo -Force
+            }
+
+
             # update the nonce value
             if ($response.Headers.ContainsKey($script:HEADER_NONCE)) {
                 $newDir.nonce = $response.Headers[$script:HEADER_NONCE] | Select-Object -First 1
@@ -152,20 +202,66 @@ function Set-PAServer {
             }
         }
 
-        # update switch param details if necessary
-        if ($newDir.DisableTelemetry -ne $DisableTelemetry.IsPresent) {
+        # update switch param details if specified and necessary
+        if ($PSBoundParameters.ContainsKey('DisableTelemetry') -and
+            $newDir.DisableTelemetry -ne $DisableTelemetry.IsPresent)
+        {
             Write-Debug "Setting DisableTelemetry value to $($DisableTelemetry.IsPresent)"
             $newDir | Add-Member 'DisableTelemetry' $DisableTelemetry.IsPresent -Force
         }
-        if ($newDir.SkipCertificateCheck -ne $SkipCertificateCheck.IsPresent) {
+        if ($PSBoundParameters.ContainsKey('SkipCertificateCheck') -and
+            $newDir.SkipCertificateCheck -ne $SkipCertificateCheck.IsPresent)
+        {
             Write-Debug "Setting SkipCertificateCheck value to $($SkipCertificateCheck.IsPresent)"
             $newDir | Add-Member 'SkipCertificateCheck' $SkipCertificateCheck.IsPresent -Force
+        }
+        if ($PSBoundParameters.ContainsKey('UseAltAccountRefresh') -and
+            $newDir.UseAltAccountRefresh -ne $UseAltAccountRefresh.IsPresent)
+        {
+            Write-Debug "Setting UseAltAccountRefresh value to $($UseAltAccountRefresh.IsPresent)"
+            $newDir | Add-Member 'UseAltAccountRefresh' $UseAltAccountRefresh.IsPresent -Force
+        }
+        if ($PSBoundParameters.ContainsKey('DisableARI') -and
+            $newDir.DisableARI -ne $DisableARI.IsPresent)
+        {
+            Write-Debug "Setting DisableARI value to $($DisableARI.IsPresent)"
+            $newDir | Add-Member 'DisableARI' $DisableARI.IsPresent -Force
+        }
+        if ($PSBoundParameters.ContainsKey('IgnoreContact') -and
+            $newDir.IgnoreContact -ne $IgnoreContact.IsPresent)
+        {
+            Write-Debug "Setting IgnoreContact value to $($IgnoreContact.IsPresent)"
+            $newDir | Add-Member 'IgnoreContact' $IgnoreContact.IsPresent -Force
+        }
+        if ($PSBoundParameters.ContainsKey('AccountKeyLength') -and
+            [string]::IsNullOrEmpty($AccountKeyLength))
+        {
+            $AccountKeyLength = $null
+        }
+        if ($PSBoundParameters.ContainsKey('AccountKeyLength') -and
+            $newDir.AccountKeyLength -ne $AccountKeyLength)
+        {
+            Write-Debug "Setting AccountKeyLength value to $AccountKeyLength"
+            $newDir | Add-Member 'AccountKeyLength' $AccountKeyLength -Force
+        }
+        if ($PSBoundParameters.ContainsKey('CertKeyLength') -and
+            [string]::IsNullOrEmpty($CertKeyLength))
+        {
+            $CertKeyLength = $null
+        }
+        if ($PSBoundParameters.ContainsKey('CertKeyLength') -and
+            $newDir.CertKeyLength -ne $CertKeyLength)
+        {
+            Write-Debug "Setting CertKeyLength value to $CertKeyLength"
+            $newDir | Add-Member 'CertKeyLength' $CertKeyLength -Force
         }
 
         # save the object to disk except for the dynamic properties
         Write-Debug "Saving PAServer to disk"
         $dirFile = Join-Path $newDir.Folder 'dir.json'
-        $newDir | Select-Object -Exclude Name,Folder | ConvertTo-Json -Depth 5 | Out-File $dirFile -Force -EA Stop
+        $newDir | Select-Object -Property * -ExcludeProperty Name,Folder |
+            ConvertTo-Json -Depth 5 |
+            Out-File $dirFile -Force -EA Stop
 
         if (-not $NoSwitch) {
             # set as the new active server
@@ -186,63 +282,11 @@ function Set-PAServer {
         }
 
         # reload config from disk
-        Import-PAConfig -Level 'Server'
+        Import-PAConfig -Level 'Server' -NoRefresh
 
         # Show a link to the TOS if this is the server's first use.
         if ($firstUse) {
             Write-Host "Please review the Terms of Service here: $($script:Dir.meta.termsOfService)"
         }
     }
-
-
-    <#
-    .SYNOPSIS
-        Set the current ACME server and/or its configuration.
-
-    .DESCRIPTION
-        Use this function to set the current ACME server or change a server's configuration settings.
-
-    .PARAMETER DirectoryUrl
-        Either the URL to an ACME server's "directory" endpoint or one of the supported short names. Currently supported short names include LE_PROD (LetsEncrypt Production v2), LE_STAGE (LetsEncrypt Staging v2), BUYPASS_PROD (BuyPass.com Production), and BUYPASS_TEST (BuyPass.com Testing).
-
-    .PARAMETER Name
-        The name of the ACME server. The parameter is ignored if DirectoryUrl is specified.
-
-    .PARAMETER NewName
-        The new name of this ACME server.
-
-    .PARAMETER SkipCertificateCheck
-        If specified, disable certificate validation while using this server. This should not be necessary except in development environments where you are connecting to a self-hosted ACME server.
-
-    .PARAMETER DisableTelemetry
-        If specified, telemetry data will not be sent to the Posh-ACME team for actions associated with this server. The telemetry data that gets sent by default includes Posh-ACME version, PowerShell version, and generic OS platform (Windows/Linux/MacOS).
-
-    .PARAMETER NoRefresh
-        If specified, the ACME server will not be re-queried for updated endpoints or a fresh nonce.
-
-    .PARAMETER NoSwitch
-        If specified, the currently active ACME server will not be changed to the server being modified.
-
-    .EXAMPLE
-        Set-PAServer LE_PROD
-
-        Switch to the LetsEncrypt production server using the short name.
-
-    .EXAMPLE
-        Set-PAServer -DirectoryUrl https://myacme.example.com/directory
-
-        Switch to the specified ACME server using the directory URL.
-
-    .EXAMPLE
-        (Get-PAServer -List)[0] | Set-PAServer
-
-        Switch to the first ACME server returned by "Get-PAServer -List"
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAServer
-
-    #>
 }

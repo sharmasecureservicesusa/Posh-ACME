@@ -6,6 +6,8 @@ function New-Jws {
         [Security.Cryptography.AsymmetricAlgorithm]$Key,
         [Parameter(Mandatory, ParameterSetName='HMAC', Position=0)]
         [Security.Cryptography.HMAC]$HMAC,
+        [Parameter(Mandatory, ParameterSetName='MLDsa', Position=0)]
+        [System.Collections.IDictionary]$MLDsaKey,
         [Parameter(Mandatory, Position=1)]
         [System.Collections.IDictionary]$Header,
         [Parameter(Mandatory, Position=2)]
@@ -23,15 +25,30 @@ function New-Jws {
     # cater to making JWS messages for the ACME protocol.
     # https://tools.ietf.org/html/rfc8555
 
-    if ('Asymmetric' -eq $PSCmdlet.ParameterSetName) {
+    if ($PSCmdlet.ParameterSetName -in 'Asymmetric','MLDsa') {
 
         # validate the key type
-        if ($Key -is [Security.Cryptography.RSA]) {
+        if ('MLDsa' -eq $PSCmdlet.ParameterSetName) {
+            $MLDsaKey = ConvertTo-MLDsaKey -Jwk $MLDsaKey
+            if (-not $MLDsaKey.Contains('priv')) {
+                throw "Supplied Key has no private key portion."
+            }
+        } elseif ($Key -is [Security.Cryptography.RSA]) {
+
+            try {
+                $KeySize = $Key.KeySize
+            } catch {
+                # Non-Windows tends to sends keys as RsaOpenSsl objects whose
+                # KeySize param is write-only for some reason. So export the
+                # public modulus bytes and calculate it manually.
+                $KeySize = $Key.ExportParameters($false).Modulus.Count * 8
+                Write-Debug "RSA KeySize property get failed. Calculated from Modulus as $KeySize"
+            }
 
             # validate the key size
             # LE supports 2048-4096
             # Windows claims to support 8-bit increments (mod 128)
-            if ($Key.KeySize -lt 2048 -or $Key.KeySize -gt 4096 -or ($Key.KeySize % 128) -ne 0) {
+            if ($KeySize -lt 2048 -or $KeySize -gt 4096 -or ($KeySize % 128) -ne 0) {
                 throw "Unsupported RSA key size. Must be 2048-4096 in 8 bit increments."
             }
 
@@ -54,14 +71,18 @@ function New-Jws {
             catch { throw "Supplied Key has no private key portion." }
 
         } else {
-            throw "Unsupported Key type. Must be RSA or ECDsa"
+            throw "Unsupported Key type. Must be RSA, ECDsa, or ML-DSA"
         }
 
         # validate the headers
         if (-not $NoHeaderValidation) {
 
-            if ('alg' -notin $Header.Keys -or $Header.alg -notin 'RS256','ES256','ES384','ES512') {
+            if ('alg' -notin $Header.Keys -or $Header.alg -notin 'RS256','ES256','ES384','ES512','ML-DSA-44','ML-DSA-65','ML-DSA-87') {
                 throw "Missing or invalid 'alg' in supplied Header"
+            }
+
+            if ($MLDsaKey -and $Header.alg -cne $MLDsaKey.alg) {
+                throw "Supplied ML-DSA Key does not match 'alg' ($($Header.alg)) in supplied Header."
             }
 
             # Make sure header 'alg' matches key type.
@@ -136,6 +157,10 @@ function New-Jws {
         # create the signature
         Write-Debug "Signing message using EC with $HashAlgo"
         $SignedBytes = $Key.SignData($MessageBytes, $HashAlgo)
+    }
+    elseif ($MLDsaKey) {
+        Write-Debug "Signing message using $($MLDsaKey.alg)"
+        $SignedBytes = Get-MLDsaSignature -Jwk $MLDsaKey -Data $MessageBytes
     }
     else {
         # we must be using the passed in HMAC

@@ -1,7 +1,7 @@
 ﻿function Get-CurrentPluginType { 'dns-01' }
 
 Function Add-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
@@ -9,7 +9,9 @@ Function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory)]
         [string]$EDToken,
-        [Parameter(Mandatory)]
+        [Parameter(ParameterSetName='Secure',Mandatory)]
+        [securestring]$EDKeySecure,
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$EDKey,
         [switch]$EDUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
@@ -18,6 +20,11 @@ Function Add-DnsTxt {
 
     # set the API base
     $apiBase = if ($EDUseSandbox) { "https://sandbox.rest.easydns.net" } else { "https://rest.easydns.net" }
+
+    # grab the plain text key
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+        $EDKey = [pscredential]::new('a',$EDKeySecure).GetNetworkCredential().Password
+    }
 
     # create the basic auth header
     $encodedCreds = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($EDToken):$($EDKey)"))
@@ -31,14 +38,14 @@ Function Add-DnsTxt {
             $Records = Invoke-RestMethod "$apiBase/zones/records/all/$($zoneTest)?format=json" `
                 -ContentType 'application/json' -Headers $Headers -Method GET @script:UseBasic -EA Stop
         } catch { continue }
-        $domain = $zoneTest
-        Write-Verbose "Found $domain zone"
+        $zoneName = $zoneTest
+        Write-Verbose "Found $zoneName zone"
         break
     }
-    if (-not $domain) { throw "Unable to find zone for $RecordName" }
+    if (-not $zoneName) { throw "Unable to find zone for $RecordName" }
 
     # grab the relative portion of the fqdn
-    $recShort = ($RecordName -ireplace [regex]::Escape($domain), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     # check for existing record
     $rec = $Records.data | Where-Object { $_.type -eq 'TXT' -and $_.host -eq $recShort -and $_.rData -eq $TxtValue }
@@ -50,7 +57,7 @@ Function Add-DnsTxt {
 
         $body = @{
             host = $recShort
-            domain = $domain
+            domain = $zoneName
             ttl = 0
             prio = 0
             type = "txt"
@@ -58,7 +65,7 @@ Function Add-DnsTxt {
         } | ConvertTo-Json
         Write-Debug $body
 
-        Invoke-RestMethod "$apiBase/zones/records/add/$domain/txt?format=json" -Method Put `
+        Invoke-RestMethod "$apiBase/zones/records/add/$zoneName/txt?format=json" -Method Put `
             -Body $body -ContentType 'application/json' -Headers $Headers @script:UseBasic | Out-Null
     }
 
@@ -78,8 +85,11 @@ Function Add-DnsTxt {
     .PARAMETER EDToken
         The EasyDNS API Token.
 
-    .PARAMETER EDKey
+    .PARAMETER EDKeySecure
         The EasyDNS API Key.
+
+    .PARAMETER EDKey
+        (DEPRECATED) The EasyDNS API Key.
 
     .PARAMETER EDUseSandbox
         If specified, the plugin runs against the Sandbox environment instead of the Live environment.
@@ -88,14 +98,15 @@ Function Add-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txtvalue' -EDToken 'xxxxxxxx' -EDKey 'xxxxxxxx'
+        $key = Read-Host 'Key' -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txtvalue' -EDToken 'xxxxxxxx' -EDKey $key
 
         Adds a TXT record for the specified site with the specified value.
     #>
 }
 
 Function Remove-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
@@ -103,7 +114,9 @@ Function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory)]
         [string]$EDToken,
-        [Parameter(Mandatory)]
+        [Parameter(ParameterSetName='Secure',Mandatory)]
+        [securestring]$EDKeySecure,
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$EDKey,
         [switch]$EDUseSandbox,
         [Parameter(ValueFromRemainingArguments)]
@@ -112,6 +125,11 @@ Function Remove-DnsTxt {
 
     # set the API base
     $apiBase = if ($EDUseSandbox) { "https://sandbox.rest.easydns.net" } else { "https://rest.easydns.net" }
+
+    # grab the plain text key
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+        $EDKey = [pscredential]::new('a',$EDKeySecure).GetNetworkCredential().Password
+    }
 
     # create the basic auth header
     $encodedCreds = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($EDToken):$($EDKey)"))
@@ -125,21 +143,21 @@ Function Remove-DnsTxt {
             $Records = Invoke-RestMethod "$apiBase/zones/records/all/$($zoneTest)?format=json" `
                 -ContentType 'application/json' -Headers $Headers -Method GET @script:UseBasic -EA Stop
         } catch { continue }
-        $domain = $zoneTest
-        Write-Verbose "Found $domain zone"
+        $zoneName = $zoneTest
+        Write-Verbose "Found $zoneName zone"
         break
     }
-    if (-not $domain) { throw "Unable to find zone for $RecordName" }
+    if (-not $zoneName) { throw "Unable to find zone for $RecordName" }
 
     # grab the relative portion of the fqdn
-    $recShort = ($RecordName -ireplace [regex]::Escape($domain), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     # check for existing record
     $rec = $Records.data | Where-Object { $_.type -eq 'TXT' -and $_.host -eq $recShort -and $_.rData -eq $TxtValue }
     if ($rec) {
         # remove it
         Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
-        Invoke-RestMethod "$apiBase/zones/records/$domain/$($rec.id)?format=json" -Method Delete `
+        Invoke-RestMethod "$apiBase/zones/records/$zoneName/$($rec.id)?format=json" -Method Delete `
             -ContentType 'application/json' -Headers $Headers @script:UseBasic | Out-Null
     } else {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
@@ -161,8 +179,11 @@ Function Remove-DnsTxt {
     .PARAMETER EDToken
         The EasyDNS API Token.
 
-    .PARAMETER EDKey
+    .PARAMETER EDKeySecure
         The EasyDNS API Key.
+
+    .PARAMETER EDKey
+        (DEPRECATED) The EasyDNS API Key.
 
     .PARAMETER EDUseSandbox
         If specified, the plugin runs against the Sandbox environment instead of the Live environment.
@@ -171,7 +192,8 @@ Function Remove-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txtvalue' -EDToken 'xxxxxxxx' -EDKey 'xxxxxxxx'
+        $key = Read-Host 'Key' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txtvalue' -EDToken 'xxxxxxxx' -EDKey $key
 
         Removes a TXT record for the specified site with the specified value.
     #>

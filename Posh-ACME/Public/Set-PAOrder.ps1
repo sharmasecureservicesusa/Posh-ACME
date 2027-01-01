@@ -1,10 +1,11 @@
 function Set-PAOrder {
     [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName='Edit')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidAssignmentToAutomaticVariable','')]
     param(
         [Parameter(Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
         [string]$MainDomain,
         [Parameter(ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
         [Parameter(ParameterSetName='Revoke', Mandatory)]
         [switch]$RevokeCert,
@@ -14,16 +15,24 @@ function Set-PAOrder {
         [Parameter(ParameterSetName='Revoke')]
         [switch]$NoSwitch,
         [Parameter(ParameterSetName='Edit')]
-        [ValidateScript({Test-ValidPlugin $_ -ThrowOnFail})]
+        [string]$CSRPath,
+        [Parameter(ParameterSetName='Edit')]
+        [ValidateScript({Test-PluginName $_ -ThrowOnFail})]
         [Alias('DnsPlugin')]
         [string[]]$Plugin,
         [Parameter(ParameterSetName='Edit')]
         [hashtable]$PluginArgs,
         [Parameter(ParameterSetName='Edit')]
+        [ValidateRange(0, 3650)]
+        [int]$LifetimeDays,
+        [Parameter(ParameterSetName='Edit')]
         [string[]]$DnsAlias,
         [Parameter(ParameterSetName='Edit')]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$NewName,
+        [Parameter(ParameterSetName='Edit')]
+        [ValidateNotNullOrEmpty()]
+        [string]$Subject,
         [Parameter(ParameterSetName='Edit')]
         [ValidateNotNullOrEmpty()]
         [string]$FriendlyName,
@@ -34,11 +43,18 @@ function Set-PAOrder {
         [ValidateScript({Test-SecureStringNotNullOrEmpty $_ -ThrowOnFail})]
         [securestring]$PfxPassSecure,
         [Parameter(ParameterSetName='Edit')]
+        [switch]$UseModernPfxEncryption,
+        [Parameter(ParameterSetName='Edit')]
+        [switch]$UsePfxDerEncoding,
+        [Parameter(ParameterSetName='Edit')]
         [switch]$Install,
         [Parameter(ParameterSetName='Edit')]
         [switch]$OCSPMustStaple,
         [Parameter(ParameterSetName='Edit')]
         [int]$DnsSleep,
+        [Parameter(ParameterSetName='Edit')]
+        [ValidateSet('dns-01','dns-persist-01','dns-account-01')]
+        [string]$DnsVariant,
         [Parameter(ParameterSetName='Edit')]
         [int]$ValidationTimeout,
         [Parameter(ParameterSetName='Edit')]
@@ -46,28 +62,32 @@ function Set-PAOrder {
         [Parameter(ParameterSetName='Edit')]
         [switch]$AlwaysNewKey,
         [Parameter(ParameterSetName='Edit')]
-        [switch]$UseSerialValidation
+        [switch]$UseSerialValidation,
+        [Parameter(ParameterSetName='Edit')]
+        [string]$Profile
     )
 
     Begin {
-        # Make sure we have an account configured
-        if (-not ($acct = Get-PAAccount)) {
-            try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-            catch { $PSCmdlet.ThrowTerminatingError($_) }
-        }
-
-        # PfxPassSecure takes precedence over PfxPass if both are specified but we
-        # need the value in plain text. So we'll just take over the PfxPass variable
-        # to use for the rest of the function.
-        if ($PfxPassSecure) {
-            # throw a warning if they also specified PfxPass
-            if ('PfxPass' -in $PSBoundParameters.Keys) {
-                Write-Warning "PfxPass and PfxPassSecure were both specified. Using value from PfxPassSecure."
+        $originalKeys = @($PSBoundParameters.Keys)
+        try {
+            # Make sure we have an account configured
+            if (-not ($acct = Get-PAAccount)) {
+                throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
             }
+        }
+        catch { $PSCmdlet.ThrowTerminatingError($_) }
 
-            # override the existing PfxPass parameter
-            $PfxPass = [pscredential]::new('u',$PfxPassSecure).GetNetworkCredential().Password
-            $PSBoundParameters.PfxPass = $PfxPass
+        if ($PfxPass) {
+            if ($PfxPassSecure) {
+                # Warn that PfxPassSecure takes precedence over PfxPass if both are specified.
+                Write-Warning "PfxPass and PfxPassSecure were both specified. PfxPass will be ignored."
+            } else {
+                # Convert PfxPass to PfxPassSecure so it doesn't get logged in plain text.
+                Write-Debug "Converting PfxPass to PfxPassSecure"
+                $PfxPassSecure = ConvertTo-SecureString $PfxPass -AsPlainText -Force
+                $PSBoundParameters.PfxPassSecure = $PfxPassSecure
+                $null = $PSBoundParameters.Remove('PfxPass')
+            }
         }
     }
 
@@ -124,6 +144,42 @@ function Set-PAOrder {
             $rewriteCer = $false
             $psbKeys = $PSBoundParameters.Keys
 
+            if (-not [String]::IsNullOrWhiteSpace($order.CSRBase64Url)) {
+                $generatedKeyParams = @(
+                    'Subject', 'FriendlyName', 'PfxPass', 'PfxPassSecure',
+                    'UseModernPfxEncryption', 'UsePfxDerEncoding', 'Install',
+                    'OCSPMustStaple', 'AlwaysNewKey'
+                )
+                $ignoredParams = @($originalKeys | Where-Object { $_ -in $generatedKeyParams })
+                if ($ignoredParams) {
+                    Write-Warning "Ignoring parameters for CSR-based order '$($order.Name)': $($ignoredParams -join ', ')."
+                    $psbKeys = @($psbKeys | Where-Object { $_ -notin $generatedKeyParams })
+                }
+            }
+
+            if ('CSRPath' -in $psbKeys) {
+                if ([String]::IsNullOrWhiteSpace($order.CSRBase64Url)) {
+                    Write-Error "Order '$($order.Name)' was not created from a CSR. Use New-PAOrder to create a CSR-based order."
+                    return
+                }
+
+                $csrDetails = Get-CsrDetails $CSRPath
+                $oldDomains = @($order.MainDomain) + @($order.SANs)
+                $csrDomains = @($csrDetails.Domain | Select-Object -Unique)
+                if ($oldDomains.Count -ne $csrDomains.Count -or
+                    (Compare-Object $oldDomains $csrDomains -SyncWindow 0)) {
+                    Write-Error "The CSR names and their order must match order '$($order.Name)'. Use New-PAOrder to change the domain list or order."
+                    return
+                }
+                if ($csrDetails.KeyLength -ne $order.KeyLength) {
+                    Write-Error "The CSR key type or size does not match order '$($order.Name)'. Use New-PAOrder to change the key type or size."
+                    return
+                }
+
+                $csrDest = Join-Path $order.Folder 'request.csr'
+                Export-Pem $csrDetails.Pem $csrDest
+            }
+
             if ('Plugin' -in $psbKeys -and
                 ($null -eq $order.Plugin -or $null -ne (Compare-Object $Plugin $order.Plugin))) {
                 Write-Verbose "Setting Plugin to $(($Plugin -join ','))"
@@ -142,6 +198,13 @@ function Set-PAOrder {
                 $saveChanges = $true
             }
 
+            if ('Subject' -in $psbKeys -and $Subject -ne $order.Subject) {
+                Write-Verbose "Setting Subject to '$Subject'"
+                Write-Warning "Changing the value of Subject only affects future certificates generated with this order. It can not change the state of an existing certificate."
+                $order.Subject = $Subject
+                $saveChanges = $true
+            }
+
             if ('FriendlyName' -in $psbKeys -and $FriendlyName -ne $order.FriendlyName) {
                 Write-Verbose "Setting FriendlyName to '$FriendlyName'"
                 $order.FriendlyName = $FriendlyName
@@ -149,11 +212,15 @@ function Set-PAOrder {
                 $rewritePfx = $true
             }
 
-            if ('PfxPass' -in $psbKeys -and $PfxPass -ne $order.PfxPass) {
-                Write-Verbose "Setting PfxPass to '$PfxPass'"
-                $order.PfxPass = $PfxPass
-                $saveChanges = $true
-                $rewritePfx = $true
+            if ('PfxPassSecure' -in $psbKeys) {
+                $newPass = [pscredential]::new('a',$PfxPassSecure).GetNetworkCredential().Password
+                if ($newPass -ne $order.PfxPass) {
+                    # Don't log the actual plaintext value
+                    Write-Verbose "Setting PfxPassSecure to new value with length $($PfxPassSecure.Length)"
+                    $order.PfxPass = $newPass
+                    $saveChanges = $true
+                    $rewritePfx = $true
+                }
             }
 
             if ('Install' -in $psbKeys -and $Install.IsPresent -ne $order.Install) {
@@ -175,6 +242,12 @@ function Set-PAOrder {
                 $saveChanges = $true
             }
 
+            if ('DnsVariant' -in $psbKeys -and $DnsVariant -ne $order.DnsVariant) {
+                Write-Verbose "Setting DnsVariant to $DnsVariant"
+                $order | Add-Member 'DnsVariant' $DnsVariant -Force
+                $saveChanges = $true
+            }
+
             if ('ValidationTimeout' -in $psbKeys -and $ValidationTimeout -ne $order.ValidationTimeout) {
                 Write-Verbose "Setting ValidationTimeout to $ValidationTimeout"
                 $order.ValidationTimeout = $ValidationTimeout
@@ -187,6 +260,16 @@ function Set-PAOrder {
                 $saveChanges = $true
                 $rewritePfx = $true
                 $rewriteCer = $true
+            }
+
+            if ('Profile' -in $psbKeys -and $Profile -ne $order.Profile) {
+                if ($Profile -in (Get-PAProfile).Profile) {
+                    Write-Verbose "Setting Profile to $Profile"
+                    $order | Add-Member 'Profile' $Profile -Force
+                    $saveChanges = $true
+                } else {
+                    Write-Warning "Profile '$Profile' is not currently supported on this ACME server. Ignoring profile selection."
+                }
             }
 
             if ('AlwaysNewKey' -in $psbKeys -and
@@ -203,6 +286,30 @@ function Set-PAOrder {
                 Write-Verbose "Setting UseSerialValidation to $($UseSerialValidation.IsPresent)"
                 $order | Add-Member 'UseSerialValidation' $UseSerialValidation.IsPresent -Force
                 $saveChanges = $true
+            }
+
+            if ('LifetimeDays' -in $psbKeys -and $LifetimeDays -ne $order.LifetimeDays) {
+                Write-Verbose "Setting LifetimeDays to $LifetimeDays"
+                $order.LifetimeDays = $LifetimeDays
+                $saveChanges = $true
+            }
+
+            if ('UseModernPfxEncryption' -in $psbKeys -and
+                (-not $order.UseModernPfxEncryption -or $UseModernPfxEncryption.IsPresent -ne $order.UseModernPfxEncryption)
+            ) {
+                Write-Verbose "Setting UseModernPfxEncryption to $($UseModernPfxEncryption.IsPresent)"
+                $order | Add-Member 'UseModernPfxEncryption' $UseModernPfxEncryption.IsPresent -Force
+                $saveChanges = $true
+                $rewritePfx = $true
+            }
+
+            if ('UsePfxDerEncoding' -in $psbKeys -and
+                (-not $order.UsePfxDerEncoding -or $UsePfxDerEncoding.IsPresent -ne $order.UsePfxDerEncoding)
+            ) {
+                Write-Verbose "Setting UsePfxDerEncoding to $($UsePfxDerEncoding.IsPresent)"
+                $order | Add-Member 'UsePfxDerEncoding' $UsePfxDerEncoding.IsPresent -Force
+                $saveChanges = $true
+                $rewritePfx = $true
             }
 
             if ($saveChanges) {
@@ -244,9 +351,11 @@ function Set-PAOrder {
 
             # update the current order ref if necessary
             $curOrderFile = (Join-Path $acct.Folder 'current-order.txt')
-            if (($modCurrentOrder -or -not $NoSwitch) -and $order.Name -ne (Get-Content $curOrderFile -EA Ignore)) {
-                Write-Debug "Updating current-order.txt"
-                $order.Name | Out-File $curOrderFile -Force -EA Stop
+            if ($modCurrentOrder -or -not $NoSwitch) {
+                if ($order.Name -ne (Get-Content $curOrderFile -EA Ignore)) {
+                    Write-Debug "Updating current-order.txt"
+                    $order.Name | Out-File $curOrderFile -Force -EA Stop
+                }
                 $script:Order = $order
             }
 
@@ -320,98 +429,4 @@ function Set-PAOrder {
         }
 
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Set the current ACME order, edits an orders properties, or revokes an order's certificate.
-
-    .DESCRIPTION
-        Switch to a specific ACME order and edit its properties or revoke its certificate. Revoked certificate orders are not deleted and can be re-requested using Submit-Renewal or New-PACertificate.
-
-    .PARAMETER MainDomain
-        The primary domain for the order. For a SAN order, this was the first domain in the list when creating the order.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain.
-
-    .PARAMETER RevokeCert
-        If specified, a request will be sent to the associated ACME server to revoke the certificate on this order. Clients may wish to do this if the certificate is decommissioned or the private key has been compromised. A warning will be displayed if the order is not currently valid or the existing certificate file can't be found.
-
-    .PARAMETER Force
-        If specified, confirmation prompts for certificate revocation will be skipped.
-
-    .PARAMETER NoSwitch
-        If specified, the currently selected order will not change. Useful primarily for bulk certificate revocation. This switch is ignored if no MainDomain is specified.
-
-    .PARAMETER Plugin
-        One or more validation plugin names to use for this order's challenges. If no plugin is specified, the DNS "Manual" plugin will be used. If the same plugin is used for all domains in the order, you can just specify it once. Otherwise, you should specify as many plugin names as there are domains in the order and in the same sequence as the order.
-
-    .PARAMETER PluginArgs
-        A hashtable containing the plugin arguments to use with the specified Plugin list. So if a plugin has a -MyText string and -MyNumber integer parameter, you could specify them as @{MyText='text';MyNumber=1234}.
-
-    .PARAMETER DnsAlias
-        One or more FQDNs that DNS challenges should be published to instead of the certificate domain's zone. This is used in advanced setups where a CNAME in the certificate domain's zone has been pre-created to point to the alias's FQDN which makes the ACME server check the alias domain when validation challenge TXT records. If the same alias is used for all domains in the order, you can just specify it once. Otherwise, you should specify as many alias FQDNs as there are domains in the order and in the same sequence as the order.
-
-    .PARAMETER NewName
-        The new name for this ACME order.
-
-    .PARAMETER FriendlyName
-        The friendly name for the certificate and subsequent renewals. This will populate the "Friendly Name" field in the Windows certificate store when the PFX is imported. Must not be an empty string.
-
-    .PARAMETER PfxPass
-        The PFX password for the certificate and subsequent renewals. When the PfxPassSecure parameter is specified, this parameter is ignored.
-
-    .PARAMETER PfxPassSecure
-        The PFX password for the certificate and subsequent renewals using a SecureString value. When this parameter is specified, the PfxPass parameter is ignored.
-
-    .PARAMETER Install
-        Enables the Install switch for the order. Use -Install:$false to disable the switch on the order. This affects whether the module will automatically import the certificate to the Windows certificate store on subsequent renewals. It will not import the current certificate if it exists. Use Install-PACertificate for that purpose.
-
-    .PARAMETER OCSPMustStaple
-        If specified, the certificate generated for this order will have the OCSP Must-Staple flag set.
-
-    .PARAMETER DnsSleep
-        Number of seconds to wait for DNS changes to propagate before asking the ACME server to validate DNS challenges.
-
-    .PARAMETER ValidationTimeout
-        Number of seconds to wait for the ACME server to validate the challenges after asking it to do so. If the timeout is exceeded, an error will be thrown.
-
-    .PARAMETER PreferredChain
-        If the CA offers multiple certificate chains, prefer the chain with an issuer matching this Subject Common Name. If no match, the default offered chain will be used.
-
-    .PARAMETER AlwaysNewKey
-        If specified, the order will be configured to always generate a new private key during each renewal. Otherwise, the old key is re-used if it exists.
-
-    .PARAMETER UseSerialValidation
-        If specified, the names in the order will be validated individually rather than all at once. This can significantly increase the time it takes to process validations and should only be used for plugins that require it. The plugin's usage guide should indicate whether it is required.
-
-    .EXAMPLE
-        Set-PAOrder site1.example.com
-
-        Switch to the specified domain's order.
-
-    .EXAMPLE
-        Set-PAOrder -RevokeCert
-
-        Revoke the current order's certificate.
-
-    .EXAMPLE
-        Set-PAOrder -FriendlyName 'new friendly name'
-
-        Edit the friendly name for the current order and certificate if it exists.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAOrder
-
-    .LINK
-        New-PAOrder
-
-    #>
 }

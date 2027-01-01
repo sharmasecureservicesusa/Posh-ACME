@@ -2,13 +2,13 @@ function Set-PAAccount {
     [CmdletBinding(SupportsShouldProcess,DefaultParameterSetName='Edit')]
     param(
         [Parameter(Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [Alias('Name')]
         [string]$ID,
         [Parameter(ParameterSetName='Edit',Position=1)]
         [string[]]$Contact,
         [Parameter(ParameterSetName='Edit')]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$NewName,
         [Parameter(ParameterSetName='Edit')]
         [switch]$UseAltPluginEncryption,
@@ -17,14 +17,19 @@ function Set-PAAccount {
         [Parameter(ParameterSetName='Edit')]
         [switch]$Deactivate,
         [Parameter(ParameterSetName='Edit')]
+        [AllowNull()]
+        [AllowEmptyString()]
+        [ValidateScript({[string]::IsNullOrEmpty($_) -or (Test-KeyLength $_ -ThrowOnFail)})]
+        [string]$CertKeyLength,
+        [Parameter(ParameterSetName='Edit')]
         [switch]$Force,
         [Parameter(ParameterSetName='Rollover',Mandatory)]
         [Parameter(ParameterSetName='RolloverImportKey',Mandatory)]
         [switch]$KeyRollover,
         [Parameter(ParameterSetName='Rollover')]
-        [ValidateScript({Test-ValidKeyLength $_ -ThrowOnFail})]
+        [ValidateScript({Test-KeyLength $_ -ThrowOnFail})]
         [Alias('AccountKeyLength')]
-        [string]$KeyLength='ec-256',
+        [string]$KeyLength='ec-384',
         [Parameter(ParameterSetName='RolloverImportKey',Mandatory)]
         [string]$KeyFile,
         [switch]$NoSwitch
@@ -35,6 +40,13 @@ function Set-PAAccount {
         if (-not ($server = Get-PAServer)) {
             try { throw "No ACME server configured. Run Set-PAServer first." }
             catch { $PSCmdlet.ThrowTerminatingError($_) }
+        }
+
+        # Remove the Contact param if necessary
+        if ($server.IgnoreContact -and 'Contact' -in $PSBoundParameters.Keys) {
+            Write-Debug "Ignoring explicit Contact parameter."
+            $null = $PSBoundParameters.Remove('Contact')
+            $Contact = $null
         }
 
         # make sure all Contacts have a mailto: prefix which is the only
@@ -81,9 +93,6 @@ function Set-PAAccount {
 
         # switch the current account unless told not to or it's not changing
         if (-not $NoSwitch) {
-            # refresh the cached copy
-            Update-PAAccount $acct.id
-
             Write-Debug "Switching to account $($acct.id)"
 
             # save it as current
@@ -98,28 +107,15 @@ function Set-PAAccount {
 
         $saveAccount = $false
 
-        # deal with local changes
+        # deal with encryption changes
         if ('UseAltPluginEncryption' -in $PSBoundParameters.Keys -or $ResetAltPluginEncryption) {
 
-            # UseAltPluginEncryption takes precedence over ResetAltPluginEncryption
-            # So if Use:$false + Reset is specified, the key is removed rather than rotated
-
-            if ([String]::IsNullOrEmpty($acct.sskey) -and $UseAltPluginEncryption)
-            {
-                Write-Verbose "Adding new sskey for account $($acct.ID)"
-                Update-PluginEncryption $acct.ID -NewKey (New-AesKey)
+            $encSplat = @{
+                Enable = $UseAltPluginEncryption.IsPresent
+                Reset = $ResetAltPluginEncryption.IsPresent
             }
-            elseif (-not [String]::IsNullOrEmpty($acct.sskey) -and
-                    'UseAltPluginEncryption' -in $PSBoundParameters.Keys -and
-                    -not $UseAltPluginEncryption)
-            {
-                Write-Verbose "Removing sskey for account $($acct.ID)"
-                Update-PluginEncryption $acct.ID -NewKey $null
-            }
-            elseif (-not [String]::IsNullOrEmpty($acct.sskey) -and $ResetAltPluginEncryption) {
-                Write-Verbose "Changing sskey for account $($acct.ID)"
-                Update-PluginEncryption $acct.ID -NewKey (New-AesKey)
-            }
+            if ($encSplat.Reset) { $encSplat.Enable = $true }
+            $acct | Set-AltPluginEncryption @encSplat
         }
 
         # deal with server side changes
@@ -175,6 +171,14 @@ function Set-PAAccount {
         # deal with key rollover
         if ($KeyRollover) {
 
+            # If no key length was specified and the server has a default, use that.
+            if (-not $KeyFile -and
+                -not $PSBoundParameters.ContainsKey('KeyLength') -and
+                $server.AccountKeyLength)
+            {
+                $KeyLength = $server.AccountKeyLength
+            }
+
             # We've been asked to rollover the account key which effectively means replace it
             # with a new one. The spec describes the process in the following link.
             # https://tools.ietf.org/html/rfc8555#section-7.3.5
@@ -190,15 +194,15 @@ function Set-PAAccount {
             if ($KeyFile) {
                 # attempt to use the specified key as the new account key
                 try {
-                    $kLength = [string]::Empty
-                    $newKey = New-PAKey -KeyFile $KeyFile -ParsedLength ([ref]$kLength)
-                    $KeyLength = $kLength
+                    $newKey = New-PAKey -KeyFile $KeyFile
+                    $KeyLength = $newKey.KeyLength
                 }
                 catch { $PSCmdlet.ThrowTerminatingError($_) }
 
             } else {
                 # generate a new account key
                 $newKey = New-PAKey $KeyLength
+                $KeyLength = $newKey.KeyLength
             }
 
             # create the algorithm identifier as described by
@@ -210,23 +214,24 @@ function Set-PAAccount {
             if     ($KeyLength -eq 'ec-256') { $alg = 'ES256' }
             elseif ($KeyLength -eq 'ec-384') { $alg = 'ES384' }
             elseif ($KeyLength -eq 'ec-521') { $alg = 'ES512' }
+            elseif ($KeyLength -like 'ml-dsa-*') { $alg = $newKey.Key.alg }
 
             # build the inner header
             $innerHead = @{
-                alg  = $alg;
-                jwk  = ($newKey | ConvertTo-Jwk -PublicOnly);
-                url  = $script:Dir.keyChange;
+                alg  = $alg
+                jwk  = $newKey.JwkPubKey
+                url  = $script:Dir.keyChange
             }
 
             # build the inner payload
             $innerPayloadJson = @{
                 account = $acct.location;
-                oldKey  = $acct.Key | ConvertFrom-Jwk | ConvertTo-Jwk -PublicOnly
+                oldKey  = $acct.pubkey
             } | ConvertTo-Json -Depth 5 -Compress
 
             # build the outer payload by creating a signed JWS from
             # the inner header/payload and new key
-            $payloadJson = New-Jws $newKey $innerHead $innerPayloadJson -NoHeaderValidation
+            $payloadJson = New-Jws $newKey.Key $innerHead $innerPayloadJson -NoHeaderValidation
 
             # send the request
             try {
@@ -238,7 +243,9 @@ function Set-PAAccount {
 
                 # So if we haven't caught an error, update the account with the
                 # new key
-                $acct.key = $newKey | ConvertTo-Jwk
+                $acct.key = $newKey.JwkKey
+                $acct.pubkey = $newKey.JwkPubKey
+                $acct.thumbprint = $newKey.JwkThumbprint
                 $acct.alg = $alg
                 $acct.KeyLength = $KeyLength
 
@@ -248,6 +255,19 @@ function Set-PAAccount {
 
         }
 
+        # deal with preference changes
+        if ($PSBoundParameters.ContainsKey('CertKeyLength') -and
+            [string]::IsNullOrEmpty($CertKeyLength))
+        {
+            $CertKeyLength = $null
+        }
+        if ($PSBoundParameters.ContainsKey('CertKeyLength') -and
+            $acct.CertKeyLength -ne $CertKeyLength)
+        {
+            $acct | Add-Member 'CertKeyLength' $CertKeyLength -Force
+            $saveAccount = $true
+        }
+
         # Deal with potential name change
         if ($NewName -and $NewName -ne $acct.id) {
 
@@ -255,6 +275,9 @@ function Set-PAAccount {
             if (Test-Path $newFolder) {
                 Write-Error "Failed to rename PAAccount $($acct.id). The path '$newFolder' already exists."
             } else {
+                # remember the old ID so we can tell whether this was the current account
+                $oldID = $acct.id
+
                 # rename the dir folder
                 Write-Debug "Renaming $($acct.id) account folder to $newFolder"
                 try {
@@ -264,9 +287,9 @@ function Set-PAAccount {
                     $acct.id = $NewName
                     $acct.Folder = $newFolder
 
-                    # update the current account ref if necessary
+                    # update the current account ref only if we renamed the current account
                     $curAcctFile = (Join-Path $server.Folder 'current-account.txt')
-                    if ($acct.id -ne (Get-Content $curAcctFile -EA Ignore)) {
+                    if ($oldID -eq (Get-Content $curAcctFile -EA Ignore)) {
                         Write-Debug "Updating current-account.txt"
                         $NewName | Out-File $curAcctFile -Force -EA Stop
                     }
@@ -282,101 +305,13 @@ function Set-PAAccount {
         if ($saveAccount) {
             # save it to disk
             $acctFile = Join-Path $server.Folder "$($acct.id)\acct.json"
-            $acct | Select-Object -Exclude id,Folder | ConvertTo-Json -Depth 5 | Out-File $acctFile -Force -EA Stop
+            $acct | Select-Object -Property * -ExcludeProperty id,Folder |
+                ConvertTo-Json -Depth 5 |
+                Out-File $acctFile -Force -EA Stop
 
             # reload config from disk
             Import-PAConfig -Level Account
         }
 
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Set the current ACME account and/or update account details.
-
-    .DESCRIPTION
-        This function allows you to switch between ACME accounts for a particular server. It also allows you to update the contact information associated with an account, deactivate the account, or replace the account key with a new one.
-
-    .PARAMETER ID
-        The account id value as returned by the ACME server. If not specified, the function will attempt to use the currently active account.
-
-    .PARAMETER Contact
-        One or more email addresses to associate with this account. These addresses will be used by the ACME server to send certificate expiration notifications or other important account notices.
-
-    .PARAMETER NewName
-        The new name (id) of this ACME account.
-
-    .PARAMETER UseAltPluginEncryption
-        If specified, the account will be configured to use a randomly generated AES key to encrypt sensitive plugin parameters on disk instead of using the OS's native encryption methods. This can be useful if the config is being shared across systems or platforms. You can revert to OS native encryption using -UseAltPluginEncryption:$false.
-
-    .PARAMETER ResetAltPluginEncryption
-        If specified, the existing AES key will be replaced with a new one and existing plugin parameters on disk will be re-encrypted with the new key. If there is no existing key, this parameter is ignored.
-
-    .PARAMETER Deactivate
-        If specified, a request will be sent to the associated ACME server to deactivate the account. Clients may wish to do this if the account key is compromised or decommissioned.
-
-    .PARAMETER Force
-        If specified, confirmation prompts for account deactivation will be skipped.
-
-    .PARAMETER KeyRollover
-        If specified, generate a new account key and replace the current one with it. Clients may choose to do this to recover from a key compromise or proactively mitigate the impact of an unnoticed key compromise.
-
-    .PARAMETER KeyLength
-        The type and size of private key to use. For RSA keys, specify a number between 2048-4096 (divisible by 128). For ECC keys, specify either 'ec-256' or 'ec-384'. Defaults to 'ec-256'.
-
-    .PARAMETER KeyFile
-        The path to an existing EC or RSA private key file. This will attempt to use the specified key as the new ACME account key.
-
-    .PARAMETER NoSwitch
-        If specified, the currently active account will not change. Useful primarily for bulk updating contact information across accounts. This switch is ignored if no ID is specified.
-
-    .EXAMPLE
-        Set-PAAccount -ID 1234567
-
-        Switch to the specified account.
-
-    .EXAMPLE
-        Set-PAAccount -Contact 'user1@example.com','user2@example.com'
-
-        Set new contacts for the current account.
-
-    .EXAMPLE
-        Set-PAAccount -ID 1234567 -Contact 'user1@example.com','user2@example.com'
-
-        Set new contacts for the specified account.
-
-    .EXAMPLE
-        Get-PAAccount -List | Set-PAAccount -Contact user1@example.com -NoSwitch
-
-        Set a new contact for all known accounts without switching from the current.
-
-    .EXAMPLE
-        Set-PAAccount -Deactivate
-
-        Deactivate the current account.
-
-    .EXAMPLE
-        Set-PAAccount -KeyRollover -KeyLength ec-384
-
-        Replace the current account key with a new ECC key using P-384 curve.
-
-    .EXAMPLE
-        Set-PAAccount -KeyRollover -KeyFile .\mykey.key
-
-        Replace the current account key with a pre-generated private key.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAAccount
-
-    .LINK
-        New-PAAccount
-
-    #>
 }

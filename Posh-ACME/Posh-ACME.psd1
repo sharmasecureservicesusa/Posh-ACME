@@ -1,7 +1,7 @@
 @{
 
 RootModule = 'Posh-ACME.psm1'
-ModuleVersion = '4.7.1'
+ModuleVersion = '4.38.0'
 GUID = '5f52d490-68dd-411c-8252-828c199a4e63'
 Author = 'Ryan Bolger'
 Copyright = '(c) 2018 Ryan Bolger. All rights reserved.'
@@ -12,7 +12,6 @@ DotNetFrameworkVersion = '4.7.1'
 
 # Assemblies that must be loaded prior to importing this module
 RequiredAssemblies = @(
-    'lib\BC.Crypto.1.8.8.2-netstandard2.0.dll'
     'System.Net.Http'
 )
 
@@ -23,6 +22,8 @@ FormatsToProcess = 'Posh-ACME.Format.ps1xml'
 FunctionsToExport = @(
     'Complete-PAOrder'
     'Export-PAAccountKey'
+    'Get-DnsPersistAccountDigest'
+    'Get-DnsAcctLabel'
     'Get-KeyAuthorization'
     'Get-PAAccount'
     'Get-PAAuthorization'
@@ -30,7 +31,9 @@ FunctionsToExport = @(
     'Get-PAOrder'
     'Get-PAPlugin'
     'Get-PAPluginArgs'
+    'Get-PAProfile'
     'Get-PAServer'
+    'Get-PublishedPersistChallenge'
     'Install-PACertificate'
     'Invoke-HttpChallengeListener'
     'New-PAAccount'
@@ -38,6 +41,7 @@ FunctionsToExport = @(
     'New-PAOrder'
     'New-PAAuthorization'
     'Publish-Challenge'
+    'Publish-DnsPersistChallenge'
     'Remove-PAAccount'
     'Remove-PAOrder'
     'Remove-PAServer'
@@ -52,6 +56,7 @@ FunctionsToExport = @(
     'Submit-OrderFinalize'
     'Submit-Renewal'
     'Unpublish-Challenge'
+    'Unpublish-DnsPersistChallenge'
 )
 
 # Cmdlets to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no cmdlets to export.
@@ -69,6 +74,8 @@ PrivateData = @{
 
     PSData = @{
 
+        Prerelease = 'beta2'
+
         # Tags applied to this module. These help with module discovery in online galleries.
         Tags = 'LetsEncrypt','ssl','tls','certificates','acme','Linux','Mac'
 
@@ -83,10 +90,28 @@ PrivateData = @{
 
         # ReleaseNotes of this module
         ReleaseNotes = @'
-## 4.7.1 (2021-08-28)
+## Unreleased Changes
 
-* Fixed a parameter binding bug in New-PACertificate that could cause renewals to stall in some cases due to an interactive prompt.
-* Fixed help for Export-PAAccountKey
+* BouncyCastle crypto library dependency changes
+  * BouncyCastle has been upgraded to version 2.7.0
+  * Instead of being a direct module dependency, all BouncyCastle functionality has been migrated to an embedded helper module which loads it in an AssemblyLoadContext in PowerShell 7.2+. This prevents version conflicts with any other modules that may be using BouncyCastle and allows us to upgrade versions more freely.
+  * The AssemblyLoadContext isolation is not available in Windows PowerShell 5.1. If you run into version conflicts, please use PowerShell 7 instead.
+* *Support Change:* As of this version, I will no longer be maintaining the Posh-ACME.net46 build that is compatible with Windows PowerShell 5.1 running on .NET Framework 4.6.1. Your environment must be on at least .NET Framework 4.7.1 to run in PowerShell 5.1.
+* *Breaking Change:* `Export-PAAccountKey` now exports EC keys in PKCS#8 format by default, matching RSA keys. Use the new `-LegacyFormat` switch to export EC keys in the older SEC1 format or RSA keys in PKCS#1 format.
+* Added ML-DSA Support for ACME Accounts and Certificates
+  * All *KeyLength parameters now accept `ml-dsa-44`, `ml-dsa-65`, and `ml-dsa-87`.
+  * Key and CSR import workflows now accept ML-DSA-44/65/87 based files.
+  * Imported ML-DSA keys must be PKCS#8 and contain the seed value.
+  * Check for support with your CA before attempting to use these.
+* Started adding support for Merkle Tree certificates (MTC)
+  * Added the `IsMTC` property to certificate objects to identify Merkle Tree certificates.
+  * Fixed cert chain handling when there is no chain served
+* ARI check errors now get added to the failure warning instead of emitted as a non-terminating error
+* Fixed non-deterministic file order in generated PFX files which can break compatibility with some software/libraries when files are not in leaf-first chain order. (#683)
+* Fixed RFC2136 plugin support for double-quoted TXT values for dns-persist-01 (#729) (Thanks @moons-14)
+* Added Private DNS support to Azure plugin plus code cleanup and logging tweaks (#640)
+* Fixed GermanCloud support for Azure plugin
+* Fixed Azure certificate authentication with CNG RSA keys in Windows PowerShell.
 '@
 
     }

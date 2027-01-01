@@ -9,63 +9,75 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName = 'Secure', Mandatory, Position = 2)]
         [pscredential]$RegRuCredential,
-        [Parameter(ParameterSetName = 'Insecure', Mandatory, Position = 2)]
+        [Parameter(ParameterSetName = 'DeprecatedInsecure', Mandatory, Position = 2)]
         [string]$RegRuLogin,
-        [Parameter(ParameterSetName = 'Insecure', Mandatory, Position = 3)]
+        [Parameter(ParameterSetName = 'DeprecatedInsecure', Mandatory, Position = 3)]
         [string]$RegRuPwdInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Secure') {
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
         $RegRuLogin = $RegRuCredential.UserName
         $RegRuPwdInsecure = $RegRuCredential.GetNetworkCredential().Password
     }
 
     try {
         Write-Verbose "Searching for existing TXT record"
-        $zoneName, $rec = Get-RrDnsZone $RecordName $TxtValue $RegRuLogin $RegRuPwdInsecure
+        $zoneName, $recShort, $recExists = Get-RrTxtRecord $RecordName $TxtValue $RegRuLogin $RegRuPwdInsecure
     }
     catch { throw }
 
-    # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    if ($recExists) {
+        Write-Debug "Record $RecordName already contains $TxtValue. Nothing to do."
+    } else {
+        # Add new TXT record
+        Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
 
-    if ($rec) {
-        Write-Verbose "Record $RecordName already contains $TxtValue. Nothing to do."
-    }
-    else {
+        $apiBase = 'https://api.reg.ru/api/regru2/zone/'
 
-        #Add new TXT record
-        $url = 'https://api.reg.ru/api/regru2/zone/add_txt?input_format=json&input_data='
-        $body = ConvertTo-RrBody @{
-            "username"            = $RegRuLogin
-            "password"            = $RegRuPwdInsecure
-            "domains"             = @( @{"dname" = $zoneName} )
-            "subdomain"           = $recShort
-            "text"                = $TxtValue
-            "output_content_type" = "plain"
+        $bodyParams = @{
+            username            = $RegRuLogin
+            password            = $RegRuPwdInsecure
+            domains             = @( @{ dname = $zoneName } )
+            subdomain           = $recShort
+            text                = $TxtValue
+            output_content_type = 'plain'
+        }
+        $queryUri = '{0}add_txt' -f $apiBase
+        $formBody = @{
+            input_format = 'json'
+            input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
+        }
+        $bodyParams.password = 'XXXXXXXX'
+        $sanitizedBody = @{
+            input_format = 'json'
+            input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
         }
 
-        $response = Invoke-RestMethod -Method GET -Uri $($url + $body) `
-            -ContentType "application/json" -EA Stop @script:UseBasic
+        try {
+            Write-Debug "POST $queryUri body=$(($sanitizedBody | ConvertTo-Json -Compress))"
+            $response = Invoke-RestMethod $queryUri -Method Post -Body $formBody -EA Stop -Verbose:$false @script:UseBasic
+            if ($response) { Write-Debug "Response:`n$(($response | ConvertTo-Json -Depth 10))" }
+        }
+        catch { throw }
 
-        if ($response.result -eq 'error') {
-            throw $response.error_text
+        if ($response.result -ne 'success') {
+            throw "Reg.ru API call failed adding record: $($response.error_text)"
         }
 
-        $selected = $($response.answer.domains | Where-Object { $_.dname -eq $zoneName })
-        if ($selected.result -eq 'error') {
-            throw $selected.error_text
+        $zoneObject = $($response.answer.domains | Where-Object { $_.dname -eq $zoneName })
+        if ($zoneObject.result -ne 'success') {
+            throw "$zoneName has error: $($zoneObject.error_text)"
         }
     }
 
     <#
      .SYNOPSIS
-        Remove a DNS TXT record from Reg.Ru.
+        Add a DNS TXT record to Reg.Ru.
 
     .DESCRIPTION
-        Uses the Reg.Ru API to remove a DNS TXT record.
+        Uses the Reg.Ru API to add a DNS TXT record.
 
     .PARAMETER RecordName
         The fully qualified name of the TXT record.
@@ -73,20 +85,21 @@ function Add-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
 
+    .PARAMETER RegRuCredential
+        Your Reg.Ru username and either account password or API access password.
+
     .PARAMETER RegRuLogin
-        Your Reg.Ru username.
+        (DEPRECATED) Your Reg.Ru username.
 
     .PARAMETER RegRuPassword
-        Your Reg.Ru account or API access password.
-
-    .PARAMETER DomainName
-        Your domain from Reg.Ru admin panel.
+        (DEPRECATED) Your Reg.Ru account or API access password.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.site1.domain.zone' 'asdfqwer12345678' 'user@reg.ru' 'YourPassword' 'domain.zone'
+        $cred = Get-Credential
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $cred
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -101,55 +114,67 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName = 'Secure', Mandatory, Position = 2)]
         [pscredential]$RegRuCredential,
-        [Parameter(ParameterSetName = 'Insecure', Mandatory, Position = 2)]
+        [Parameter(ParameterSetName = 'DeprecatedInsecure', Mandatory, Position = 2)]
         [string]$RegRuLogin,
-        [Parameter(ParameterSetName = 'Insecure', Mandatory, Position = 3)]
+        [Parameter(ParameterSetName = 'DeprecatedInsecure', Mandatory, Position = 3)]
         [string]$RegRuPwdInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Secure') {
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
         $RegRuLogin = $RegRuCredential.UserName
         $RegRuPwdInsecure = $RegRuCredential.GetNetworkCredential().Password
     }
 
     try {
         Write-Verbose "Searching for existing TXT record"
-        $zoneName, $rec = Get-RrDnsZone $RecordName $TxtValue $RegRuLogin $RegRuPwdInsecure
+        $zoneName, $recShort, $recExists = Get-RrTxtRecord $RecordName $TxtValue $RegRuLogin $RegRuPwdInsecure
     }
     catch { throw }
 
-    # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
-
-    if ($rec) {
+    if ($recExists) {
         # delete the record
-        Write-Verbose "Removing $RecordName with value $TxtValue"
+        Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
 
-        $url = 'https://api.reg.ru/api/regru2/zone/remove_record?input_format=json&input_data='
-        $body = ConvertTo-RrBody @{
-            "username"            = $RegRuLogin
-            "password"            = $RegRuPwdInsecure
-            "domains"             = @( @{"dname" = $zoneName} )
-            "subdomain"           = $recShort
-            "content"             = $TxtValue  # set content of existing record to prevent unwanted removal of other records with same type
-            "record_type"         = "TXT"
-            "output_content_type" = "plain"
+        $apiBase = 'https://api.reg.ru/api/regru2/zone/'
+
+        $bodyParams = @{
+            username            = $RegRuLogin
+            password            = $RegRuPwdInsecure
+            domains             = @( @{ dname = $zoneName } )
+            subdomain           = $recShort
+            text                = $TxtValue
+            record_type         = 'TXT'
+            output_content_type = 'plain'
+        }
+        $queryUri = '{0}remove_record' -f $apiBase
+        $formBody = @{
+            input_format = 'json'
+            input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
+        }
+        $bodyParams.password = 'XXXXXXXX'
+        $sanitizedBody = @{
+            input_format = 'json'
+            input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
         }
 
-        $response = Invoke-RestMethod -Method GET -Uri $($url + $body) `
-            -ContentType "application/json" -EA Stop @script:UseBasic
-        if ($response.result -eq 'error') {
-            throw $response.error_text
+        try {
+            Write-Debug "POST $queryUri body=$(($sanitizedBody | ConvertTo-Json -Compress))"
+            $response = Invoke-RestMethod $queryUri -Method Post -Body $formBody -EA Stop -Verbose:$false @script:UseBasic
+            if ($response) { Write-Debug "Response:`n$(($response | ConvertTo-Json -Depth 10))" }
+        }
+        catch { throw }
+
+        if ($response.result -ne 'success') {
+            throw "Reg.ru API call failed removing record: $($response.error_text)"
         }
 
-        $selected = $($response.answer.domains | Where-Object { $_.dname -eq $zoneName })
-        if ($selected.result -eq 'error') {
-            throw $selected.error_text
+        $zoneObject = $($response.answer.domains | Where-Object { $_.dname -eq $zoneName })
+        if ($zoneObject.result -ne 'success') {
+            throw "$zoneName has error: $($zoneObject.error_text)"
         }
-    }
-    else {
+    } else {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
     }
 
@@ -166,20 +191,21 @@ function Remove-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
 
+    .PARAMETER RegRuCredential
+        Your Reg.Ru username and either account password or API access password.
+
     .PARAMETER RegRuLogin
-        Your Reg.Ru username.
+        (DEPRECATED) Your Reg.Ru username.
 
     .PARAMETER RegRuPassword
-        Your Reg.Ru account or API access password.
-
-    .PARAMETER DomainName
-        Your domain from Reg.Ru admin panel.
+        (DEPRECATED) Your Reg.Ru account or API access password.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.site1.domain.zone' 'asdfqwer12345678' 'user@reg.ru' 'YourPassword' 'domain.zone'
+        $cred = Get-Credential
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $cred
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -217,10 +243,10 @@ function ConvertTo-RrBody {
         [hashtable]$BodyInput
     )
 
-    [uri]::EscapeDataString(($BodyInput | ConvertTo-Json -Compres -Depth 10))
+    [uri]::EscapeDataString(($BodyInput | ConvertTo-Json -Compress -Depth 10))
 }
 
-function Get-RrDnsZone {
+function Get-RrTxtRecord {
     [CmdletBinding(DefaultParameterSetName = 'Secure')]
     param (
         [Parameter(Mandatory, Position = 0)]
@@ -233,84 +259,76 @@ function Get-RrDnsZone {
         [string]$RegRuPwdInsecure
     )
 
+    $apiBase = 'https://api.reg.ru/api/regru2/zone/'
 
-    $BaseApiUrl = 'https://api.reg.ru/api/regru2/zone/'
+    # The API supports the ability to request records for multiple zones in
+    # a single query. So instead of the usual method where we make a request
+    # per zone to find the zone and then request the records, we'll generate
+    # all of our tests up front, request the records for all of them, and
+    # use whichever one succeeds.
 
-    # setup a module variable to cache the record to zone mapping
-    # so it's quicker to find later
-    if (!$script:RRRecordZones) { $script:RRRecordZones = @{ } }
+    $pieces = $RecordName.Split('.')
+    $zoneTests = @(for ($i=0; $i -lt ($pieces.Count-1); $i++) {
+        @{ dname = ($pieces[$i..($pieces.Count-1)] -join '.') }
+    })
+    Write-Debug "Querying records for zones: $($zoneTests.dname -join ', ')"
 
-    # check for the record in the cache
-    if ($script:RRRecordZones.ContainsKey($RecordName)) {
-        $zone = $script:RRRecordZones.$RecordName
+    $bodyParams = @{
+        username            = $RegRuLogin
+        password            = $RegRuPwdInsecure
+        domains             = $zoneTests
+        output_content_type = 'plain'
+    }
+    $queryUri = '{0}get_resource_records' -f $apiBase
+    $formBody = @{
+        input_format = 'json'
+        input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
+    }
+    $bodyParams.password = 'XXXXXXXX'
+    $sanitizedBody = @{
+        input_format = 'json'
+        input_data   = ($bodyParams | ConvertTo-Json -Compress -Depth 10)
     }
 
-    if (!$zone) {
-        # find the zone for the closest/deepest sub-zone that would contain the record.
-        $pieces = $RecordName.Split('.')
-        for ($i=0; $i -lt ($pieces.Count-1); $i++) {
-
-            $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
-            Write-Debug "Checking $zoneTest"
-            $response = $null
-
-            $body = ConvertTo-RrBody @{
-                "username"            = $RegRuLogin
-                "password"            = $RegRuPwdInsecure
-                "domains"             = @( @{"dname" = $zoneTest} )
-                "output_content_type" = "plain"
-            }
-            try {
-                $response = Invoke-RestMethod -Method GET -Uri $($BaseApiUrl + 'nop?input_format=json&input_data=' + $body) `
-                    -ContentType "application/json" -EA Stop @script:UseBasic
-            }
-            catch { throw }
-
-            $Selected = $response.answer.domains | Where-Object { $_.dname -eq $zoneTest }
-
-            if ($Selected.result -eq 'success') {
-                $script:RRRecordZones.$RecordName = $zoneTest
-                $zone = $zoneTest
-                break
-            }
-            else {
-                if ($response.result -ne 'success') {
-                    Write-Debug "Failed to operate against Reg.Ru API. Check your login, password and allowed IPs."
-                    throw $response.error_text
-                }
-                elseif ($Selected.error_code -ne 'DOMAIN_NOT_FOUND') {
-                    throw "Reg.Ru API threw unexpected error: $($response.error_text)"
-                }
-                $response = $null
-            }
-        }
+    try {
+        Write-Debug "POST $queryUri body=$(($sanitizedBody | ConvertTo-Json -Compress))"
+        $response = Invoke-RestMethod $queryUri -Method Post -Body $formBody -EA Stop -Verbose:$false @script:UseBasic
+        if ($response) { Write-Debug "Response:`n$(($response | ConvertTo-Json -Depth 10))" }
     }
-    if ($zone) {
-        # use the zone name we already found
-        $body = ConvertTo-RrBody @{
-            "username"            = $RegRuLogin
-            "password"            = $RegRuPwdInsecure
-            "domains"             = @( @{"dname" = $zone} )
-            "output_content_type" = "plain"
-        }
-        $response = Invoke-RestMethod -Method GET -Uri $($BaseApiUrl + 'get_resource_records?input_format=json&input_data=' + $body) `
-            -ContentType "application/json" -EA Stop @script:UseBasic
+    catch { throw }
 
-        if ($response.result -ne 'success') {
-            "Failed to operate against Reg.Ru API. Check your login, password and allowed IPs." | Write-Host
-            throw $response.error_text
-        }
+    if ($response.result -ne 'success') {
+        throw "Reg.ru API call failed querying zone records: $($response.error_text)"
+    }
 
-        $Selected = $response.answer.domains | Where-Object { $_.dname -eq $zone }
-        if ($Selected.result -eq 'success') {
-            $rec = $Selected.rrs | Where-Object { $_.content -eq $TxtValue }
+    # try to find a success among the domain results
+    $zoneObject = $response.answer.domains |
+        Where-Object { $_.result -eq 'success' } |
+        Sort-Object -Descending { $_.dname.Length } |
+        Select-Object -First 1
+
+    # if we didn't find anything valid, write some verbose messages with the errors
+    if (-not $zoneObject) {
+        $response.answer.domains | Sort-Object -Descending { $_.dname.Length } | ForEach-Object {
+            Write-Verbose "API Error: $($_.error_text)"
         }
-        else {
-            throw $Selected.error_text
-        }
+        throw "Zone not found for $RecordName"
     }
-    else {
-        throw "DNS zone not found"
+
+    # separate the portion of the name that doesn't contain the zone name
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneObject.dname.TrimEnd('.')))$",''
+    if ($recShort -eq '') { $recShort = '@' }
+
+    $rec = $zoneObject.rrs | Where-Object {
+        $_.rectype -eq 'TXT' -and
+        $_.subname -eq $recShort -and
+        $_.content -eq $TxtValue
     }
-    return @($zone, $rec)
+
+    if ($rec) {
+        return @($zoneObject.dname, $recShort, $true)
+    } else {
+        return @($zoneObject.dname, $recShort, $false)
+    }
+
 }

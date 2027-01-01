@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure', Mandatory, Position=2)]
         [securestring]$DomOffToken,
-        [Parameter(ParameterSetName='Insecure', Mandatory, Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure', Mandatory, Position=2)]
         [string]$DomOffTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -17,11 +17,11 @@ function Add-DnsTxt {
 
     # Decrypt the secure string token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DomOffTokenInsecure = (New-Object PSCredential "user", $DomOffToken).GetNetworkCredential().Password
+        $DomOffTokenInsecure = [pscredential]::new('a',$DomOffToken).GetNetworkCredential().Password
     }
 
     Write-Verbose "Adding $RecordName with value $TxtValue on Domain Offensive"
-    $uri = "https://www.do.de/api/letsencrypt?token=$DomOffTokenInsecure&domain=$RecordName&value=$TxtValue"
+    $uri = "https://my.do.de/api/letsencrypt?token=$DomOffTokenInsecure&domain=$RecordName&value=$TxtValue"
     try {
         $response = Invoke-RestMethod -Method Get -Uri $uri @script:UseBasic -EA Stop
     } catch { throw }
@@ -38,10 +38,10 @@ function Add-DnsTxt {
         Add a DNS TXT record to a Domain Offensive DNS Zone
 
     .PARAMETER DomOffToken
-        Token as provided by Domain Offensive. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        Token as provided by Domain Offensive.
 
     .PARAMETER DomOffTokenInsecure
-        Token as provided by Domain Offensive. Works on any OS.
+        (DEPRECATED) Token as provided by Domain Offensive.
 
     .PARAMETER RecordName
         The fully qualified name of the TXT record.
@@ -61,7 +61,7 @@ function Add-DnsTxt {
         Adds the specified TXT record with the specified value using a standard string token.
 
     .LINK
-        https://www.do.de/wiki/LetsEncrypt_-_Entwickler
+        https://www.do.de/wiki/freie-ssl-tls-zertifikate-ueber-acme/
     #>
 }
 
@@ -74,7 +74,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure', Mandatory, Position=2)]
         [securestring]$DomOffToken,
-        [Parameter(ParameterSetName='Insecure', Mandatory, Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure', Mandatory, Position=2)]
         [string]$DomOffTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -82,11 +82,11 @@ function Remove-DnsTxt {
 
     # Decrypt the secure string token
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DomOffTokenInsecure = (New-Object PSCredential "user", $DomOffToken).GetNetworkCredential().Password
+        $DomOffTokenInsecure = [pscredential]::new('a',$DomOffToken).GetNetworkCredential().Password
     }
 
     Write-Verbose "Removing $RecordName with value $TxtValue on Domain Offensive"
-    $uri = "https://www.do.de/api/letsencrypt?token=$DomOffTokenInsecure&domain=$RecordName&action=delete"
+    $uri = "https://my.do.de/api/letsencrypt?token=$DomOffTokenInsecure&domain=$RecordName&action=delete"
     try {
         $response = Invoke-RestMethod -Method Get -Uri $uri @script:UseBasic -EA Stop
     } catch { throw }
@@ -103,10 +103,10 @@ function Remove-DnsTxt {
         Remove a DNS TXT record from Domain Offensive DNS
 
     .PARAMETER DomOffToken
-        Token as provided by Domain Offensive. This SecureString version should only be used on Windows or any OS with PowerShell 6.2+.
+        Token as provided by Domain Offensive.
 
     .PARAMETER DomOffTokenInsecure
-        Token as provided by Domain Offensive. Works on any OS.
+        (DEPRECATED) Token as provided by Domain Offensive.
 
     .PARAMETER Domain
         The fully qualified name of the TXT record to be removed.
@@ -123,7 +123,7 @@ function Remove-DnsTxt {
         Removes the specified TXT record with the specified value using a standard string token.
 
     .LINK
-        https://www.do.de/wiki/LetsEncrypt_-_Entwickler
+        https://www.do.de/wiki/freie-ssl-tls-zertifikate-ueber-acme/
     #>
 }
 

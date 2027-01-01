@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$NS1Key,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$NS1KeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -17,7 +17,7 @@ function Add-DnsTxt {
 
     # grab the cleartext key if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $NS1KeyInsecure = (New-Object PSCredential "user",$NS1Key).GetNetworkCredential().Password
+        $NS1KeyInsecure = [pscredential]::new('a',$NS1Key).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.nsone.net/v1'
@@ -74,10 +74,10 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER NS1Key
-        The API key with DNS permissions on your NS1 account. This SecureString version should only be used on Windows.
+        The API key with DNS permissions on your NS1 account.
 
     .PARAMETER NS1KeyInsecure
-        The API key with DNS permissions on your NS1 account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The API key with DNS permissions on your NS1 account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -87,11 +87,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $key
 
         Adds a TXT record for the specified site with the specified value from Windows.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key'
-
-        Adds a TXT record for the specified site with the specified value from non-Windows.
     #>
 }
 
@@ -104,7 +99,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$NS1Key,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$NS1KeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -112,7 +107,7 @@ function Remove-DnsTxt {
 
     # grab the cleartext key if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $NS1KeyInsecure = (New-Object PSCredential "user",$NS1Key).GetNetworkCredential().Password
+        $NS1KeyInsecure = [pscredential]::new('a',$NS1Key).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.nsone.net/v1'
@@ -171,10 +166,10 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER NS1Key
-        The API key with DNS permissions on your NS1 account. This SecureString version should only be used on Windows.
+        The API key with DNS permissions on your NS1 account.
 
     .PARAMETER NS1KeyInsecure
-        The API key with DNS permissions on your NS1 account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The API key with DNS permissions on your NS1 account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -184,11 +179,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $key
 
         Removes a TXT record for the specified site with the specified value from Windows.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key'
-
-        Remove a TXT record for the specified site with the specified value from non-Windows.
     #>
 }
 

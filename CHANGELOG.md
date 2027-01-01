@@ -1,3 +1,512 @@
+## Unreleased Changes
+
+* BouncyCastle crypto library dependency changes
+  * BouncyCastle has been upgraded to version 2.7.0
+  * Instead of being a direct module dependency, all BouncyCastle functionality has been migrated to an embedded helper module which loads it in an AssemblyLoadContext in PowerShell 7.2+. This prevents version conflicts with any other modules that may be using BouncyCastle and allows us to upgrade versions more freely.
+  * The AssemblyLoadContext isolation is not available in Windows PowerShell 5.1. If you run into version conflicts, please use PowerShell 7 instead.
+* *Support Change:* As of this version, I will no longer be maintaining the Posh-ACME.net46 build that is compatible with Windows PowerShell 5.1 running on .NET Framework 4.6.1. Your environment must be on at least .NET Framework 4.7.1 to run in PowerShell 5.1.
+* *Breaking Change:* `Export-PAAccountKey` now exports EC keys in PKCS#8 format by default, matching RSA keys. Use the new `-LegacyFormat` switch to export EC keys in the older SEC1 format or RSA keys in PKCS#1 format.
+* Added ML-DSA Support for ACME Accounts and Certificates
+  * All *KeyLength parameters now accept `ml-dsa-44`, `ml-dsa-65`, and `ml-dsa-87`.
+  * Key and CSR import workflows now accept ML-DSA-44/65/87 based files.
+  * Imported ML-DSA keys must be PKCS#8 and contain the seed value.
+  * Check for support with your CA before attempting to use these.
+* Started adding support for Merkle Tree certificates (MTC)
+  * Added the `IsMTC` property to certificate objects to identify Merkle Tree certificates.
+  * Fixed cert chain handling when there is no chain served
+* ARI check errors now get added to the failure warning instead of emitted as a non-terminating error
+* Fixed non-deterministic file order in generated PFX files which can break compatibility with some software/libraries when files are not in leaf-first chain order. (#683)
+* Fixed RFC2136 plugin support for double-quoted TXT values for dns-persist-01 (#729) (Thanks @moons-14)
+* Added Private DNS support to Azure plugin plus code cleanup and logging tweaks (#640)
+* Fixed GermanCloud support for Azure plugin
+* Fixed Azure certificate authentication with CNG RSA keys in Windows PowerShell.
+
+## 4.37.1 (2026-12-19)
+
+* Security: Fixed validation of ACME challenge tokens. See advisory [GHSA-78m5-6mqx-vrvm](https://github.com/rmbolger/Posh-ACME/security/advisories/GHSA-78m5-6mqx-vrvm) for more information.
+
+## 4.37.0 (2026-12-10)
+
+* New Private Key defaults
+  * Account keys now default to ECDSA P-384 (from P-256). This also affectys key rollovers that don't specify a key size.
+  * Certificate keys now default to RSA 3072 (from 2048)
+  * Existing account and certificate keys will not be automatically upgraded. See the new [Changing Key Types and Sizes](https://poshac.me/docs/v4/Guides/Changing-Key-Types-and-Sizes/) guide for instructions on upgrading yourself.
+* `Set-PAServer` now has `-AccountKeyLength` and `-CertKeyLength` parameters which override the module defaults for account and cert key sizes on that server. Set to `$null` to unset either value.
+* `New-PAAccount` and `Set-PAAccount` now have a `-CertKeyLength` parameter which sets the account's default certificate key length for new orders, overriding the server and module defaults. Set to `$null` to leave the account preference unset.
+* Fixed a bug with `New-PAAccount` that prevented updating the active order state on completion.
+* New [CloudFloorDNS](https://cloudfloordns.com/) plugin (#715) (Thanks @GregDray)
+
+## 4.36.0 (2026-12-03)
+
+* Updated dns-persist-01 support for draft 04
+  * *Breaking Change:* dns-persist-01 domain normalization now follows draft-04 which requires IDN domains to be supplied in punycode form. Unicode names are rejected rather than converted.
+  * *Breaking Change:* All `-AccountHashPrefix` parameters and related code have been removed as draft 04 no longer uses it and there were no production implementations of draft 02-03 that I'm aware of.
+  * *Breaking Change:* Renamed `Get-DnsPersistAccountUri` to `Get-DnsPersistAccountDigest`
+  * *Breaking Change:* The `-HashedAccountUri` parameter in the Advanced param set for Publish/Unpublish-DnsPersistChallenge has been renamed to `-AccountDigest`
+  * New `-LegacyWireFormat` switch on Publish/Unpublish-DnsPersistChallenge which makes the TXT record value use the old `accounturi` field name instead of the new `accountdigest` field name to retain some compatibility with older drafts.
+  * `Get-PublishedPersistChallenge` now has `AccountDigest` and `LegacyWireFormat` output fields instead of `HashedAccountUri` and you can still pipe the output to Publish/Unpublish-DnsPersistChallenge. The underlying cache file will have its schema updated automatically the first time it is accessed or you can force it by running the function manually.
+  * IPv4 and IPv6 identifiers are now supported for dns-persist-01. Their persistent records use `_ip-validation-persist` under the corresponding reverse `.arpa` name and do not support the wildcard policy.
+  * New shared PluginArgs parameter `PersistAncestor` lets a `dns-persist-01` order validate subdomains using a manually created ancestor record. It accepts one or more domains and uses the nearest matching ancestor. The record must be created ahead of time with `policy=wildcard`. Requires `-DnsVariant dns-persist-01`, cannot be combined with `PublishPersist`, and does not apply to IP identifiers.
+    * If no matching ancestor is found in the supplied values, a warning is thrown and no ancestorDomain value is sent to the CA.
+    * Don't use this with Google's draft-01 implementation. The field is not recognized and Google walks the DNS tree for ancestor records instead.
+  * `Send-ChallengeAck` has a new optional `-AncestorDomain` parameter when used with `dns-persist-01`. It sends the specified ancestor as the `ancestorDomain` challenge response field, allowing manual challenge acknowledgements to use an ancestor record.
+  * `Submit-ChallengeValidation` now warns when a locally cached persistent record for an identifier and issuer has expired or will expire within an hour. If an ancestor domain is provided, that is the identifier that is checked. This check does not query DNS.
+* Updated ARI support for RFC 9773
+  * Posh-ACME now respects `Retry-After` header if present with appropriate back off timing for errors
+  * Additional validation on suggested window values (Thanks @zhechen-cs)
+  * Added an ARI check immediately after cert issuance
+* Fixed pipeline bugs with Revoke-PACertificate and Remove-PAServer (#705) (Thanks @nimbice)
+* Simply.com plugin no longer requires SimplyAccount parameter. (#706) (Thanks @tomsommer)
+* Fixed Gandi plugin when using legacy key values due to unannounced API change (#707) (Thanks @Aldaviva)
+* Fixed a few places that were potentially leaking cleartext credentials in debug output (#713) (Thanks @nimbice)
+* Fixed a couple bugs in `Set-PAServer` that affected whether cert validation is disabled/enabled properly when switching servers with different settings. (#709) (Thanks @nimbice)
+* `Set-PAOrder` now ignores and warns when modifying a `-CSRPath` based order and using parameters that apply only to orders with a generated private key. Those parameters include Subject, FriendlyName, PfxPass, PfxPassSecure, UseModernPfxEncryption, UsePfxDerEncoding, Install, OCSPMustStaple, and AlwaysNewKey.
+* `Set-PAOrder` now has a `-CSRPath` parameter which stages a replacement CSR for subsequent renewals. It is effectively intended to allow for the external device holding the private key and generating the CSR to rotate that key and the new CSR must have the same names in the same order and the same key type and size as the previous CSR or it will be rejected. If those values have changed, use `New-PAOrder` or `New-PACertificate` instead.
+
+### Potentially Breaking Change
+
+* Generated CSRs no longer include the Basic Constraints or Subject Key Identifier (SKI) extensions.
+  * This is a fix for AWS's ACME endpoint that rejects CSRs containing those extensions.
+  * This change has been tested successfully against all known free public ACME CAs and the resulting certs still contain the removed extensions.
+  * However, there are many commercial and private CAs I was unable to test against which is why this *might* be a breaking change for them. PLEASE test if you're not using one of the free public ACME CAs.
+  * If for some reason your preferred CA rejects the new CSRs, you may always fall back to supplying your own CSR using the `-CSRPath` param in many of the functions.
+
+## 4.35.0 (2026-10-11)
+
+* Posh-ACME now fully supports the new `dns-persist-01` challenge type based on [draft-ietf-acme-dns-persist-02](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/). The module still works with draft 01 based ACME servers, but the `_validation-persist` records must already exist or you must use the Advanced parameter set from `Publish-DnsPersistChallenge` to publish draft 01 compatible records. There are no available draft 02 ACME CAs to test against yet, so testing has been largely theoretical and bugs may surface once there is something real to test against.
+  * *Breaking Change:* `-UseAllDomains` has been removed from (Un)Publish-DnsPersistChallenge and they no longer attempt to skip records that would be covered by another wildcard record.
+  * *Breaking Change:* The FromOrder parameter set on (Un)Publish-DnsPersistChallenge should still work the same way, but it will now only work against draft 02+ compatible ACME servers.
+  * *Breaking Change:* Wildcard FQDNs passed to (Un)Publish-DnsPersistChallenge will now automatically have `policy=wildcard` added to that specific record without needing to pass the `-AllowWildcard` switch. Using the switch still adds it to all records being processed.
+  * *Breaking Change:* The Standalone parameter set on (Un)Publish-DnsPersistChallenge has been replaced by 3 new parameter sets. See the function docs and persist guide for details.
+* 3 new parameter sets for (Un)Publish-DnsPersistChallenge that allow for more pre-provisioning use cases, some of which don't require publishing from the same system you request the certs from. See the function docs and persist guide for details.
+* New `Get-DnsPersistAccountUri` function which calculates the hashed accountUri field required in draft 02 compatible persistent records.
+* New `Get-PublishedPersistChallenge` function which returns the details of persistent records published from the current Posh-ACME config. The objects returned by this function can be piped to (Un)Publish-DnsPersistChallenge.
+* `Get-PAAccount` now returns two additional fields
+  * `pubkey` which is a public-only version of the existing ACME account `key` value
+  * `thumbprint` which is the JWK thumbprint value of the ACME account key
+  * The default display output for a PAAccount object now includes the thumbprint by default
+* `dns-persist-01` has been added to the allowed values for `-DnsVariant` on New-PACertificate, New-PAOrder, and Set-PAOrder.
+* The `-DnsVariant` parameter on the older (Un)Publish-Challenge functions only allows `dns-01` and `dns-account-01`.
+* No user-facing changes to `Submit-ChallengeValidation`, but lots of refactoring internally to support the various dns-persist-01 workflows.
+* New "shared" PluginArgs parameter, `PublishPersist`, which must be `$true` if you want a dns-persist-01 enabled order to automatically attempt to re-publish the necessary persistent records on each renewal. This shouldn't be necessary when using pre-provisioning.
+* Added "DNS Challenge Variants" guide
+* Added "Using Persistent DNS Challenges" guide
+* New [DNSMint](https://dnsmint.com/) plugin (#690) (Thanks @kxbnb)
+* Fixed orders using `-CSRPath` throwing an error with CSRs that have the SAN field marked as critical. (#692) (Thanks @nimbice)
+* Fixed parsing of RSA private keys that contained leading zeroes in some fields. (#694) (Thanks @nimbice)
+* Fixed an internal typo related to HurricaneElectricDyn plugin name affecting output of `Get-PAPlugin` and some verbose logging (#695) (Thanks @nimbice)
+* Fixed some dead or redirecting links in the readme (#696) (Thanks @mikeweinberg)
+* Fixed `-CSRPath` workflows ignoring IP SAN fields in the parsed CSR. (#699)
+* Fixed `Set-PAOrder` skipping the cert re-export when `-Profile` is also changed (#698) (Thanks @nimbice)
+* Fixed ARI check using previous order's window when a request fails (#697) (Thanks @nimbice)
+* Fixed `Complete-PAOrder` using the current order instead of a specified order for cert detail output and installation. (#700) (Thanks @nimbice)
+* Fixed orders using `-OCSPMustStaple` failing to generate a CSR. (#701) (Thanks @nimbice)
+* Fixed `Get-PAAccount` and `Test-ValidPlugin` edge case bugs. (#702) (Thanks @nimbice)
+* Fixed a bug when using `Set-PAAccount` with both `-NewName` and `-NoSwitch`. (#703) (Thanks @nimbice)
+
+## 4.34.0 (2026-08-23)
+
+* New DNS Plugins
+  * [Spaceship](https://www.spaceship.com/) (#678)
+  * [GoDaddyV3](https://www.godaddy.com) for use with new V3 API (#686)
+  * [MijnHost](https://mijn.host) (#675) (Thanks @j81blog)
+  * [InfomaniakV2](https://www.infomaniak.com) (#689) (Thanks @Sundypha)
+  * [HostingNL](https://www.hosting.nl/) (684) (Thanks @Tim81)
+* Fixed Gandi API endpoint URL which recently changed. It is now a configurable parameter as well. (#682)
+* Fixed Regru compatibility with API 2 (#687) (Thanks @kropachev)
+* Fixed a number of GCloud issues:
+  * Now works against accounts with many zones (#688)
+  * Fixed future dns-persist-01 support
+  * GCProjectId may now be a comma-delimited string (or string array as before)
+  * Better error handling
+
+## 4.33.1 (2026-06-16)
+
+* Fixed parameter validation errors on renewal due to DnsVariant parameter being empty (#679)
+
+## 4.33.0 (2026-06-09)
+
+* Added preliminary support for `dns-account-01` challenge type based on [draft-ietf-acme-dns-account-label-03](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-account-label/03/).
+  * New `-DnsVariant` parameter in various Order and Challenge related functions.
+  * New `Get-DnsAcctLabel` utility function
+* New `-UsePfxDerEncoding` to `New-PACertificate`, `New-PAOrder`, and `Set-PAOrder` which changes the encoding within generated PFX files from BER to DER. This may be necessary for compatibility with some applications, libraries, or services that have deprecated BER support. (#674)
+* New [HostUp](https://cloud.hostup.se/) plugin (#663) (Thanks @itssimple)
+* Cloudflare: Fixed a bug with TXT records containing quotes and did some light refactoring
+* GoDaddy: Added support for corporate (Brandsight) API access which requires a Customer ID value. (#660) (Thanks @vertras)
+* GoDaddy: Fixed support for TXT records containing quotes
+* Namecheap: Reduced required API permissions for delegated corporate accounts to just `domains.dns.*` (#672)
+* Namecheap: Added Sandbox support and better debug logging
+* Namecheap: Fixed TXT records containing quotes and apex record support
+* AutoDNS: Fixed string formatting error when using a password containing curly braces (#671)
+* Fixed a PowerShell 5.1 specific bug in `Publish-DnsPersistChallenge` and `Unpublish-DnsPersistChallenge`
+* Disabled PowerShell native debug logging on low level ACME calls which is now way more verbose in 7.6 and was duplicating the module specific logging.
+
+## 4.32.0 (2026-03-29)
+
+* New [DNSExit](https://dnsexit.com/) plugin (#668) (Thanks @joxdev13)
+* Preliminary support for [dns-persist-01](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/)
+  * Adds functions `Publish-DnsPersistChallenge` and `Unpublish-DnsPersistChallenge`. These are subject to change while the spec is still in a draft state.
+  * I wanted to get these released early so folks can start testing the DNS plugins with them. No other core module changes have been added to support the cert workflow for this challenge type yet.
+  * It is **highly** recommended to test these functions using your preferred DNS plugin. I suspect there are some bugs in some of the plugins that might surface because they have only been tested creating ACME challenge TXT records until now. Please submit issues for plugins that have problems.
+* Fixed bug in Infoblox plugin that caused errors when TxtValue required URL escaping
+* Added better error handling in `Get-PAPluginArgs` when decrypting encrypted args fails (#654)
+
+### Potentially Breaking Change
+
+* Generated CSRs no longer include the Enhanced Key Usage (EKU) extension.
+  * This is a fix for CAs that have started rejecting CSRs containing the Client Authentication EKU such as [Google](https://pki.goog/updates/may2025-clientauth.html) due to its deprecation across all public CAs.
+  * This change has been tested successfully against all known free public ACME CAs. The resulting certs still contain the EKU extension, but which EKUs get added is dependent on the CA as it has always been.
+  * However, there are many commercial and private CAs I was unable to test against which is why this *might* be a breaking change for them. PLEASE test if you're not using one of the free public ACME CAs.
+  * If for some reason your preferred CA rejects the new CSRs, you may always fall back to supplying your own CSR using the `-CSRPath` param in many of the functions.
+
+## 4.31.1 (2026-02-07)
+
+* Fixed bug in CSR generation for IP address certs. IPs will no longer be added to CSR Common Name. If an IP address is the "MainDomain" of the order, the CSR CN will be empty. (#658)
+
+## 4.31.0 (2026-01-21)
+
+* New [Technitium DNS](https://technitium.com/dns/) plugin. (#653) (Thanks @shalafi99)
+* Added `CSR` property to the output of `Get-PACertificate` which is the path to the CSR file used for the request. (#650) (Thanks @skyblaster)
+* Fixed bug in HetznerCloud plugin due to duplicate ErrorAction param use (#656)
+
+## 4.30.1 (2025-11-18)
+
+* Fixed Simply and SimplyCom plugins which now require trailing slashes to API endpoints. (#646) (Thanks @tomsommer)
+
+## 4.30.0 (2025-11-13)
+
+* New [HetznerCloud](https://www.hetzner.com/) plugin (#642) (Thanks @humnose)
+  * This is for Hetzner users who have migrated their zones from the legacy "DNS Console" to the new "Hetzner Console". NOTE: New API tokens are needed.
+* Added `AZArcAgentAPIVersion` param for Azure IMDS parameter set (#636) (Thanks @semics-tech)
+  * This may be necessary systems running older versions of the Azure Managed Identity Agent that don't work with the default version identifier.
+* Added `ACTALIS_PROD` to the list of well-known directory shortcuts. They've also been added to the ACME CA Comparison guide.
+* Removed `BUYPASS_PROD` and `BUYPASS_TEST` from the list of well-known directory shortcuts since they are no longer in operation.
+* Removed a workaround for a BuyPass server bug which is no longer necessary.
+* Fixed Windows plugin breaks when not using WinUseSsl or WinSkipCACheck switches (#637) (Thanks @jmpederson1)
+* Fixed PS 5.1 compat with DeSEC and EuroDNSReseller by removing -Depth param from ConvertFrom-Json calls (#643)
+* Fixed null ref errors in CoreNetworks plugin when no matching zone found. Added additional debug logs. (#616)
+
+## 4.29.3 (2025-07-24)
+
+* The current ACME server directory endpoint is now refreshed on module import to ensure server changes are reflected before actions are performed. If the previously used ACME server is unreachable, a warning is thrown and previously cached data is used.
+  * This should fix anyone who is getting 404 errors when renewing Let's Encrypt certs due to an unannounced change to their ARI endpoint. Users can also fix this problem without upgrading by running `Get-PAServer -Refresh`.
+
+## 4.29.2 (2025-07-15)
+
+* Fixed param set resolution error with New-PACertificate when using CSRPath/CSRString params (#629)
+* Added workaround for non-compliant order response from KeyFactor ACME provider (#626)
+* Added additional logging to DuckDNS plugin (#628)
+* Tweaked debug output for ACME responses for better human readability
+
+## 4.29.1 (2025-06-26)
+
+* Fix Route53 plugin when used with AWS Tools for PowerShell 5.x (#627)
+
+## 4.29.0 (2025-06-25)
+
+* New DNS Plugins
+  * [Netcup](https://www.netcup.com) (#602)
+  * [TransIP](https://www.transip.nl) (#622) (Thanks @Tim81)
+* Added `-IgnoreContact` switch to `Set-PAServer` (#619)
+  * ALL USERS of LET'S ENCRYPT, this switch works around a bug that causes a new account to be created for every renewal after LE shut down their automated email warning service.
+  * This option causes the module to ignore any `-Contact` parameters in functions that support it when using the associated server.
+  * It will be enabled by default on new installs that use Let's Encrypt. But existing users will need to manually enable it *OR* simply stop using the `-Contact` parameter in your scripts when using Let's Encrypt ACME endpoints.
+* Added AZAccessTokenSecure param for Azure plugin (#618)
+* Added WinSkipCACheck switch to Windows plugin (#613)
+* Added WinNoCimSession switch to Windows plugin (#600) (Thanks @rhochmayr)
+* Fix: Changing an order's PfxPass no longer shows the new value in Verbose output (#604)
+* Fix: New-PACertificate no longer shows plaintext PfxPass in debug log (#604)
+* Fixed a bug in `New-PACertificate` that would unnecessarily create a new order when an existing unfinished order could have been continued
+* Fixed a couple minor bugs related to switching profiles when creating new orders that match existing orders.
+* Fix: Added a workaround for non-compliant order response from GoDaddy's ACME implementation (#611)
+* Fixed PowerDNS plugin when using limited API key that doesn't have access to all hosted zones (#617) (Thanks @joachimcarrein)
+* Removed the Warning message when creating a new ACME account with no `-Contact` parameter.
+
+## 4.28.0 (2025-02-08)
+
+* New [efficient iP SOLIDserver DDI](https://efficientip.com/products/solidserver-ddi/) plugin. Thanks @jamiekowalczik for the initial PR and @alexissavin for providing a test platform and API guidance.
+* Experimental support for the new [ACME Profiles](https://datatracker.ietf.org/doc/draft-aaron-acme-profiles/) extension. This is still a very early draft standard and subject to change, but Let's Encrypt is already rolling out support this year as part of their short-lived certificates initiative. More info [here](https://letsencrypt.org/2025/01/09/acme-profiles/).
+* Fixed Route53 plugin when used with accounts that have many hosted zones. (#593)
+* Fixed a bug with DeSEC plugin that was caused by the previous fix for #584. (#598)
+* Added better debug logging for DeSEC plugin.
+* Azure cert thumbprint auth now works on Linux for certs in the "CurrentUser" store. (Thanks @Eric2XU)
+* Fixed a bug with Azure cert thumbprint auth on Windows that could throw errors when using certificates with non-exportable private keys.
+* Added better debug logging for Azure plugin.
+* AcmeException objects thrown by the module now include the lower level HTTP response exception as an InnerException.
+
+## 4.27.0 (2025-01-08)
+
+* New DNS Plugins
+  * [INWX](https://www.inwx.de/) (Thanks @andreashaerter)
+  * [EuroDNSReseller](https://www.eurodns.com/) Check the guide on this one. It's only currently usable by reseller partners of EuroDNS and not direct EuroDNS customers. (Thanks @zoryatix)
+* Fixed WEDOS plugin to handle different response types for dns-domains-list API call (#579)
+* Publish-Challenge and Unpublish-Challenge now strip trailing `.` chars from the RecordName they pass to plugins in order to make edge-case parsing more predictable.
+* Added additional ARI related error handling in New-PAOrder to more gracefully handle problems with the `replaces` field. (#587)
+* Added additional error handling in the config import process to better deal with unexpected config states. (#587)
+* Fixed a bug in the plugin development guide code that suggests how to parse short names from a RecordName and ZoneName value. The bug wouldn't correctly parse the short name in FQDNs that contained more than one instance of the zone name. (#584)
+* Fixed all of the plugins that had implemented the bugged short name parsing algorithm.
+  * Active24
+  * Aliyun
+  * All-Inkl
+  * Aurora
+  * AutoDNS
+  * Azure
+  * BlueCat
+  * Bunny
+  * ClouDNS
+  * Combell
+  * Constellix
+  * CoreNetworks
+  * DMEasy
+  * DNSPod
+  * DNSimple
+  * DOcean
+  * DeSEC
+  * Domeneshop
+  * EasyDNS
+  * Easyname
+  * FreeDNS
+  * Gandi
+  * GoDaddy
+  * Hetzner
+  * IBMSoftLayer
+  * ISPConfig
+  * Infomaniak
+  * Linode
+  * Loopia
+  * NameCom
+  * NameSilo
+  * Namecheap
+  * OVH
+  * OnlineNet
+  * PointDNS
+  * Porkbun
+  * PortsManagement
+  * Regru
+  * Simply
+  * SimplyCom
+  * TencentDNS
+  * TotalUptime
+  * WEDOS
+  * WebsupportSK
+  * Windows
+  * Yandex
+
+## 4.26.0 (2024-11-01)
+
+* New DNS plugin [AddrTools](https://challenges.addr.tools/) (#572)
+* Porkbun plugin updated with new API endpoint. Vendor decommissioning old endpoint on 2024-12-01. Please upgrade before then. (#570)
+* Porkbun plugin added retry mechanic to deal with rate limiting errors.
+* Fixed ARI related date parsing bug when using PowerShell 7+. (#578)
+
+## 4.25.1 (2024-09-02)
+
+* Fix Azure IMDS auth for Arc-enabled servers
+
+## 4.25.0 (2024-08-18)
+
+* New DNS plugins
+  * [TencentDNS](https://dnspod.com/) which is a new plugin for DNSPod that uses the Tencent Cloud API which will eventually be required when the old DNSPod API is terminated. (#553) (Thanks @xiaotiannet)
+  * [OnlineNet](https://www.scaleway.com/en/domains-and-dns/) which is Scaleway's legacy DNS API managed through `console.online.net`. (#557)
+* Gandi plugin now supports Personal Access Tokens (PAT) auth in addition to legacy API Keys (#554)
+* NameCom plugin now has better error handling and debug logs. NameCom users with 2FA enabled should also review the user guide about a setting that could break API access. (#556)
+* Minor logging fix for Active24 plugin.
+* Fixed a bug with ARI implementation that would fail renewals when the ACME server believes the replaced cert had already been replaced. (#560)
+* Fixed a bug with ARI implementation that would throw errors when the cert being replaced did not contain an AKI extention. (#561)
+
+## 4.24.0 (2024-06-19)
+
+* DomainOffensive plugin updated with new API root and documentation links. (Thanks @henrikalves)
+* Added [ARI (ACME Renewal Information)](https://datatracker.ietf.org/doc/draft-ietf-acme-ari/) support based on draft 04. This should be considered experimental until the RFC is finalized.
+  * `ARIId` and `Serial` fields have been added to the output of `Get-PACertificate`
+  * `DisableARI` switch added to `Set-PAServer` which disables ARI support for the server even it would otherwise be supported. This will primarily be useful if the ARI draft changes enough to break the current support and CAs update their implementations before the module can be updated. It may also be useful for providers with existing ARI support from an older unsupported draft.
+  * `ReplacesCert` parameter added to `New-PAOrder` which takes an ARIId string as returned by `Get-PACertificate`. This will be ignored if the current ACME server doesn't support ARI or support has been explicitly disabled via `Set-PAServer`.
+  * Order refreshes now perform an ARI check if supported and not disabled. The `RenewAfter` field is updated if the response indicates it is necessary.
+  * `Submit-Renewal` now triggers an order refresh if ARI is supported and not disabled.
+
+## 4.23.1 (2024-05-23)
+
+* Fix DNSimple plugin not properly ignoring 404 API errors on PowerShell 5.1 (#549)
+
+## 4.23.0 (2024-05-04)
+
+* Added support for DNSimple user tokens which should allow for certs with names that span domains in multiple accounts.
+* Added warning in GoDaddy guide about newly imposed limits on API access. (Thanks @webprofusion-chrisc)
+* Fixed DNSimple plugin not removing challenge records (#548).
+* Fixed cascading errors on public functions when running with little or no existing config. (#544)
+* Fixed OVH plugin on PowerShell 5.1 by removing an accidentally added ternary operator. (#545) (Thanks @joshooaj)
+
+## 4.22.0 (2024-04-12)
+
+* New DNS plugin [WebsupportSK](https://www.websupport.sk/?ref=NTIqFFo7Rg). This will be useful to Active24 users who have been migrated to the new provider.
+* Added additional debug logging for Active24 plugin.
+
+## 4.21.0 (2024-03-08)
+
+* New DNS plugin [WEDOS](https://www.wedos.com/zone/)
+* Fixed OVH bug that prevented record creation at a zone apex most common when using DNS Alias support. Also added doc warning about time skew and better debug logging. (#535)
+
+## 4.20.0 (2023-12-12)
+
+* New DNS plugin [PowerDNS](https://www.powerdns.com/powerdns-authoritative-server)
+* Fixed duplicate identifiers in the `Domain` parameter causing errors with some ACME servers. Identifiers will now be deduplicated prior to being saved and sent to the ACME server. (#517)
+* Added `WSHDelayAfterStart` param to the WebSelfHost plugin which adds a configurable delay between when the challenge listener starts up and when it asks the ACME server to validate the challenges. (#518)
+* Orders where the MainDomain is longer than 64 characters will not include a CN value in the Subject field of the certificate request sent to the ACME server. CNs longer than 64 characters were already being rejected by some CAs like Let's Encrypt because the x509 spec doesn't allow for it. [More Info](https://community.letsencrypt.org/t/simplifying-issuance-for-very-long-domain-names/207924)
+
+## 4.19.0 (2023-08-26)
+
+* New DNS plugins
+  * [HurricaneElectricDyn](https://dns.he.net/) This is an alternative to the existing `HurricaneElectric` plugin that uses the DynDNS API instead of web scraping. (Thanks @jbrunink)
+  * [ZoneEdit](https://www.zoneedit.com/) (#495)
+* The `CSRPath` parameter in `New-PAOrder` and `New-PACertificate` will now accept the raw string contents of a CSR file instead of just the path to a file. (#503)
+* The `Simply` plugin has been renamed to `SimplyCom` at the request of the provider. The new version is exactly the same. The old version will remain until the next major release. Users should update their renewal configs to use the new version to prevent future breakage. `Set-PAOrder -Plugin SimplyCom`
+* Added a workaround to a temporary problem with the Simply.com API in case the issue pops up again. (#502)
+* The `Route53` plugin now uses IMDSv2 when using the IAM Role support. (#509)
+
+## 4.18.0 (2023-06-28)
+
+* The `POSHACME_HOME` environment variable now supports Windows-style (surrounded by `%`) environment variable expansion. (#497)
+  * So you can set the value to `%ProgramData%\Posh-ACME` instead of needing to set it explicitly to `C:\ProgramData\Posh-ACME` for example.
+  * NOTE: This requires Windows-style environment variable strings even on non-Windows OSes.
+* The Azure plugin no longer tries to re-use cached authentication tokens when using the `AZAccessToken` parameter set. (#498)
+* Fixed a bug with the Azure plugin that broke authentication when submitting multiple orders with different credentials from different tenants. (#498)
+* Fixed a problem using Posh-ACME within AWS Lambda due to non-standard dotnet runtime assembly configs. (#418) (Thanks @garthmccormack)
+  * This fix involved changing the `RevocationReasons` enum from a .NET type to a PowerShell native enum.
+  * The change constitutes a minor breaking change which makes the enum no longer accessible from outside the module's context, but tab completion and string converted values for the `Revoke-PACertificate -Reason` parameter work exactly the same as before.
+
+## 4.17.1 (2023-03-29)
+
+* Fixed Hetzner plugin for accounts with 100+ zones. (#481) (Thanks @Deutschi)
+* Fixed RFC2136 plugin ignoring the DDNSNameserver parameter when set. (#485) (Thanks @gvengel)
+
+## 4.17.0 (2023-02-20)
+
+* New DNS plugins
+  * [Google Domains](https://domains.google/) This should be considered experimental while the Google Domains ACME API is still in testing. (Thanks @webprofusion-chrisc)
+  * [IONOS](https://www.ionos.de/) (Thanks @RLcyberTech)
+  * SSHProxy sends update requests via SSH to another server which is able to do dynamic updates against your chosen DNS provider. (Thanks @bretgiddings)
+* The `DDNSNameserver` parameter is no longer mandatory in the RFC2136 plugin which will make nsupdate try to use whatever primary nameserver is returned from an SOA query.
+* Added Basic authentication support to the AcmeDns plugin which should allow it to be used against endpoints that enforce that such as [Certify DNS](https://docs.certifytheweb.com/docs/dns/providers/certifydns/).
+* Added support for plugin parameters that are arrays of SecureString or PSCredential objects.
+* Fixed PAServer switches getting reset on `Set-PAServer` with no params (#475)
+
+## 4.16.0 (2022-11-23)
+
+* New DNS plugins
+  * [Active24](https://www.active24.cz/) (Thanks @pastelka)
+  * [Bunny.net](https://bunny.net/) (Thanks @webprofusion-chrisc)
+* Added `-Subject` parameter to `New-PACertificate`, `New-PAOrder`, and `Set-PAOrder` which will override the default x509 Subject field in the certificate request sent to the ACME CA. This can be useful for private CAs that allow for additional attributes in the Subject that public CAs don't.
+* Fix for undocumented NameSilo API change. (Thanks @rkone)
+* Fix for All-Inkl plugin that makes the plaintext `KasPwd` parameter actually send plaintext since All-Inkl has deprecated the SHA1 option.
+
+## 4.15.1 (2022-09-09)
+
+* Reverted the embedded BouncyCastle library back to 1.8.8 due to version conflicts with Az.KeyVault in PowerShell 6+. This is temporary while a suitable workaround for version conflicts in other modules is explored.
+* Fixed Domeneshop plugin when publishing apex TXT records and added more API output to debug messages.
+
+## 4.15.0 (2022-08-26)
+
+* PAOrder objects now have a flag to optionally use modern encryption options on generated PFX files. This will prevent the need to use "legacy" mode when reading the files with OpenSSL 3.x. However, it breaks compatibility with OpenSSL 1.0.x and earlier.
+  * You can use the `-UseModernPfxEncryption` flag with `New-PACertificate`, `New-PAOrder`, and `Set-PAOrder`. When used with `Set-PAOrder`, existing PFX files will be re-written based on the flag's new value.
+  * Use `Set-PAOrder -UseModernPfxEncryption:$false` to switch back to the default setting.
+  * The default for new orders will likely remain off until Posh-ACME 5.x is released.
+* Added new DNS plugin [PortsManagement](https://portsgroup.com/) (Thanks @wemmer)
+* The GCloud plugin has a new optional parameter, `GCProjectId` that takes one or more string values. This is only required if the DNS zones to modify don't reside in the same project as the service account referenced by `GCKeyFile` or they reside in multiple projects. When used, be sure to include all project IDs including the one referenced by `GCKeyFile`.
+* Added Google's new free ACME CA to the CA comparison doc
+* Upgraded the embedded BouncyCastle library to 1.9.0
+* Fixed UKFast plugin to support paging for accounts with many domains (Thanks @0x4c6565)
+* Fixed PFX friendly name generation when not provided in the order.
+
+## 4.14.0 (2022-04-12)
+
+* Added new DNS plugin [Porkbun](https://porkbun.com/) (Thanks @CaiB)
+* Added server shortcuts for Google's new ACME CA, GOOGLE_PROD and GOOGLE_STAGE.
+* Added server shortcuts for SSL.com, SSLCOM_RSA and SSLCOM_ECC.
+* Added `UseAltAccountRefresh` switch to `Set-PAServer` to workaround CAs that don't yet support direct account refreshes such as Google, SSL.com, and DigiCert. (#372) (#394)
+  * New configs should have this set by default for CAs known to need it. But you will need to explicitly set it on any existing configs for these CAs.
+* Added `LifetimeDays` param on `New-PACertificate`, `New-PAOrder`, and `Set-PAOrder` to enable user requested cert lifetimes for ACME CAs that support the feature.
+  * Google's CA is the only free ACME CA known to currently support this and the order lifetime cannot be changed once it is created. Setting a new value on an existing order will only change the lifetime on subsequent renewals.
+* Updated Azure plugin to use the latest stable API version.
+* Updated Azure guide to account for breaking changes in the Az module.
+* Fixed GoDaddy plugin when using it with delegated sub-zones. (#430)
+* Fixed `New-PAAccount` when importing an existing key on CAs that require external account binding.
+* Reduced the number of account refreshes that happen as part of normal operations.
+
+## 4.13.1 (2022-03-14)
+
+* Fixed Loopia plugin after an upstream API change broke it. (Thanks @AlexanderRydberg)
+
+## 4.13.0 (2022-03-07)
+
+* Added new DNS plugin [LeaseWeb](https://www.leaseweb.com/)
+* Simply plugin migrated to v2 of the API. No changes should be necessary for existing users.
+
+## 4.12.0 (2022-01-13)
+
+* The WebRoot plugin now supports multiple paths for the `WRPath` parameter. (#411)
+* ClouDNS plugin error handling was modified so that invalid credential errors are properly surfaced instead of just throwing generic "zone not found" errors. (#414)
+* Fixed a potential bug with `Submit-OrderFinalize` when multiple orders have the same MainDomain property.
+* Fixed `New-PACertificate` not properly updating an existing order with updated order params (#412)
+
+## 4.11.0 (2021-11-24)
+
+* Added [SecretManagement](https://devblogs.microsoft.com/powershell/secretmanagement-and-secretstore-are-generally-available/) support! See [this guide](https://poshac.me/docs/v4/Guides/Using-SecretManagement/) for details.
+* Added new DNS plugins:
+  * [Combell](https://www.combell.com/) (Thanks @stevenvolckaert)
+  * [TotalUptime](https://totaluptime.com/solutions/cloud-dns-service/) (Thanks @CirotheSilver)
+* `Install-PACertificate` and the `-Install` switch on orders will now import associated chain certificates into the Intermediate cert store if they don't already exist. (#397)
+* `New-PAOrder` will now throw an error if the order object returned by the ACME server matches an existing order with a different name. (#401)
+* The progress bar for DNS propagation is now disabled by default unless a POSHACME_SHOW_PROGRESS environment variable is defined. A verbose message will be written once per minute as an alternative. (#402)
+* Added auth token caching to CoreNetworks plugin to avoid getting rate limited. (#403)
+* Fixed ISPConfig plugin throwing Incorrect datetime value errors when adding records (#404)
+* Fixed a bug with `Submit-Renewal -AllAccounts` that would prevent restoring the original active account. (Thanks @markpizz) (#395)
+* Fixed usage example in EasyDns guide. (Thanks @webprofusion-chrisc) (#407)
+
+## 4.10.0 (2021-10-06)
+
+* Added new DNS plugin [CoreNetworks](https://www.core-networks.de/) (Thanks @dwydler)
+* Fix for Regru plugin bug caused by provider API change (#392)
+* Fix Submit-Renewal duplicating orders that have a custom name (#393)
+
+## 4.9.0 (2021-09-21)
+
+* Added new DNS plugin [ISPConfig](https://www.ispconfig.org/)
+* Fixed the DOCean plugin when used with accounts that have more than 20 zones. (#384) (Thanks @Xpyder)
+* Fixed a bug in the DOCean plugin that prevented publishing records against the zone apex.
+* Fixed a bug using `Set-PAOrder -PreferredChain` on an existing but expired order that was recently upgraded from Posh-ACME 3.x.
+* Fixed renewal window calculation for certs that have lifetimes shorter or longer than 90 days. (#382) (Thanks @lookcloser)
+  * Due to the bug, certs with lifetimes longer than 90 days would renew early and certs with lifetimes shorter than 90 days would renew late or potentially not at all. Because the renewal window is calculated and saved at finalization time, the new module version won't fix the value on existing orders. It will only fix future orders/renewals.
+  * If you want to scan for and fix any orders that might have been affected by this bug, you can use the script posted here: https://github.com/rmbolger/Posh-ACME/issues/382#issuecomment-922128237
+* Fixed a benign bug with object serialization in PS 5.1 that was saving the dynamic attributes on server/account/order objects.
+
+## 4.8.1 (2021-09-12)
+
+* Fixed a bug introduced in 4.7.0 that broke `Set-PAAccount -UseAltPluginEncryption` preventing plugin args for orders from being properly re-encrypted.
+
+## 4.8.0 (2021-09-09)
+
+* Documentation Revamp
+  * https://poshac.me/docs is a new dedicated website for Posh-ACME documentation. Existing guides and tutorials have been migrated there from the Github wiki. The site is currently generated using the Markdown files in the `docs` folder in the main project repository by [MkDocs](https://www.mkdocs.org/). So it should now be easier to contribute fixes and updates.
+  * The native module help is now also generated by [platyPS](https://github.com/PowerShell/platyPS) from the Markdown files in `docs/Functions`.
+  * `Get-Help <function name> -Online` should now open your browser to the appropriate page on the documentation site.
+* The DeSEC plugin has new `DSCToken` and `DSCTTL` params to avoid conflicts with the DNSimple plugin. The old `DSToken`, `DSTokenInsecure`, and `DSTTL` parameters have been deprecated.
+* "Insecure" plugin parameter sets which include secrets, tokens, or passwords using a standard String instead of a SecureString or PSCredential have been deprecated across all plugins that had them.
+  * Deprecated means that they will continue to work in Posh-ACME 4.x, but will stop working when 5.0 is released.
+  * If you are currently using a deprecated parameter set, please migrate to a secure one when convenient.
+  * See your plugin's [usage guide](https://poshac.me/docs/v4/Plugins/) for more information.
+  * For help finding deprecated parameters in your config, see [this guide](https://poshac.me/docs/v4/Guides/Find-Deprecated-PluginArgs/)
+* The following plugins have added new "Secure" parameter sets:
+  * BlueCat
+  * Cloudflare
+  * DOcean
+  * Dreamhost
+  * Dynu
+  * EasyDNS
+  * GoDaddy
+  * NameCom
+  * Zonomi
+* A `Plugin` property has been added to the output objects returned by `Get-PAPlugin <Plugin> -Params`
+
 ## 4.7.1 (2021-08-28)
 
 * Fixed a parameter binding bug in New-PACertificate that could cause renewals to stall in some cases due to an interactive prompt.

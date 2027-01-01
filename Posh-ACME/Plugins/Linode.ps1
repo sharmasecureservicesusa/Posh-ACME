@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$LIToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$LITokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -17,7 +17,7 @@ function Add-DnsTxt {
 
     # grab the cleartext token if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $LITokenInsecure = (New-Object PSCredential "user",$LIToken).GetNetworkCredential().Password
+        $LITokenInsecure = [pscredential]::new('a',$LIToken).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.linode.com/v4'
@@ -35,7 +35,7 @@ function Add-DnsTxt {
 
     # get all the instances of the record
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
         $restParams.Headers.'X-Filter' = @{name=$recShort;type='TXT'} | ConvertTo-Json -Compress
         $recs = (Invoke-RestMethod "$apiRoot/domains/$zoneID/records" @restParams @script:UseBasic).data
     } catch { throw }
@@ -67,24 +67,19 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER LIToken
-        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains. This SecureString version should only be used on Windows.
+        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains.
 
     .PARAMETER LITokenInsecure
-        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
         $token = Read-Host "Token" -AsSecureString
-        PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Adds a TXT record for the specified site with the specified value on Windows.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Adds a TXT record for the specified site with the specified value on non-Windows.
     #>
 }
 
@@ -97,7 +92,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$LIToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$LITokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -105,7 +100,7 @@ function Remove-DnsTxt {
 
     # grab the cleartext token if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $LITokenInsecure = (New-Object PSCredential "user",$LIToken).GetNetworkCredential().Password
+        $LITokenInsecure = [pscredential]::new('a',$LIToken).GetNetworkCredential().Password
     }
 
     $apiRoot = 'https://api.linode.com/v4'
@@ -123,7 +118,7 @@ function Remove-DnsTxt {
 
     # get all the instances of the record
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
         $restParams.Headers.'X-Filter' = @{name=$recShort;type='TXT'} | ConvertTo-Json -Compress
         $recs = (Invoke-RestMethod "$apiRoot/domains/$zoneID/records" @restParams @script:UseBasic).data
     } catch { throw }
@@ -146,7 +141,7 @@ function Remove-DnsTxt {
         Remove a DNS TXT record from Linode.
 
     .DESCRIPTION
-        Add a DNS TXT record to Linode using the v4 API.
+        Remove a DNS TXT record to Linode using the v4 API.
 
     .PARAMETER RecordName
         The fully qualified name of the TXT record.
@@ -155,24 +150,19 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER LIToken
-        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains. This SecureString version should only be used on Windows.
+        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains.
 
     .PARAMETER LITokenInsecure
-        A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) A Personal Access Token associated with the Linode account that has Read/Write permissions on Domains.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
         $token = Read-Host "Token" -AsSecureString
-        PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Removes a TXT record for the specified site with the specified value on Windows.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Removes a TXT record for the specified site with the specified value on non-Windows.
     #>
 }
 

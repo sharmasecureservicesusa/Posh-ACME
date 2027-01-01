@@ -11,7 +11,7 @@ function Add-DnsTxt {
         [string]$PDUser,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$PDKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$PDKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -26,7 +26,7 @@ function Add-DnsTxt {
     }
 
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zone.name), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.name.TrimEnd('.')))$",''
         $records = Get-PDZoneRecords $zone.id "TXT" $recShort $headers
     } catch { throw }
 
@@ -58,16 +58,17 @@ function Add-DnsTxt {
         PointDNS Username / Email
 
     .PARAMETER PDKey
-        PointDNS API key. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        PointDNS API key.
 
     .PARAMETER PDKeyInsecure
-        PointDNS API key. This standard String version may be used on any OS.
+        (DEPRECATED) PointDNS API key.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@example.com' 'key-value'
+        $key = Read-Host 'API Key' -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@example.com' $key
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -84,7 +85,7 @@ function Remove-DnsTxt {
         [string]$PDUser,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$PDKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$PDKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -99,7 +100,7 @@ function Remove-DnsTxt {
     }
 
     try {
-        $recShort = ($RecordName -ireplace [regex]::Escape($zone.name), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.name.TrimEnd('.')))$",''
         $records = Get-PDZoneRecords $zone.id "TXT" $recShort $headers
     } catch { throw }
 
@@ -132,16 +133,17 @@ function Remove-DnsTxt {
         PointDNS Username / Email
 
     .PARAMETER PDKey
-        PointDNS API key. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        PointDNS API key.
 
     .PARAMETER PDKeyInsecure
-        PointDNS API key. This standard String version may be used on any OS.
+        (DEPRECATED) PointDNS API key.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@example.com' 'key-value'
+        $key = Read-Host 'API Key' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@example.com' $key
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -303,14 +305,14 @@ function Get-PDAuthHeaders {
         [string]$PDUser,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=1)]
         [securestring]$PDKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=1)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=1)]
         [string]$PDKeyInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $PDKeyInsecure = (New-Object pscredential "user",$PDKey).GetNetworkCredential().Password
+        $PDKeyInsecure = [pscredential]::new('a',$PDKey).GetNetworkCredential().Password
     }
 
     $authHeader = Get-PDAuthHeader $PDUser $PDKeyInsecure

@@ -26,7 +26,7 @@ function Add-DnsTxt {
     $settingsObj = Get-KASDNSSettings $loginData $RecordName
 
     # remove zone from record name
-    $recNameWithoutZone = ($RecordName -ireplace [regex]::Escape($settingsObj.zone), [string]::Empty).TrimEnd('.')
+    $recNameWithoutZone = $RecordName -ireplace "\.?$([regex]::Escape($settingsObj.zone.TrimEnd('.')))$",''
 
     # search for existing DNS settings for the record
     $existingSettingsItem = Find-KASDNSSettingsItemInList $settingsObj.dnsSettings $recNameWithoutZone $TxtValue
@@ -116,7 +116,7 @@ function Remove-DnsTxt {
     $settingsObj = Get-KASDNSSettings $loginData $RecordName
 
     # remove zone from record name
-    $recNameWithoutZone = ($RecordName -ireplace [regex]::Escape($settingsObj.zone), [string]::Empty).TrimEnd('.')
+    $recNameWithoutZone = $RecordName -ireplace "\.?$([regex]::Escape($settingsObj.zone.TrimEnd('.')))$",''
 
     # search for existing DNS settings for the record
     $existingSettingsItem = Find-KASDNSSettingsItemInList $settingsObj.dnsSettings $recNameWithoutZone $TxtValue
@@ -212,7 +212,7 @@ function Get-KasLoginDataFromParameters {
     # check which parameter to use and set KAS auth type accordingly
     if ('plain' -eq $paramSetName) {
         $secureAuthData = $KasPwd
-        $kasAuthType = 'sha1'
+        $kasAuthType = 'plain'
     }
     elseif ('sha1' -eq $paramSetName) {
         $secureAuthData = $KasPwdHash
@@ -224,12 +224,7 @@ function Get-KasLoginDataFromParameters {
     }
 
     # get plaintext from securestring
-    $kasAuthData = (New-Object PSCredential "user", $secureAuthData).GetNetworkCredential().Password
-
-    # when user provided plaintext password, compute sha1 of the password
-    if ('plain' -eq $paramSetName) {
-        $kasAuthData = [System.BitConverter]::ToString($(New-Object System.Security.Cryptography.SHA1CryptoServiceProvider).ComputeHash($([system.Text.Encoding]::UTF8).GetBytes($kasAuthData))).Replace("-", "")
-    }
+    $kasAuthData = [pscredential]::new('a',$secureAuthData).GetNetworkCredential().Password
 
     # return the effective authentication data
     return @{ kas_login=$KasUsername; kas_auth_type=$kasAuthType; kas_auth_data=$kasAuthData }
@@ -242,10 +237,9 @@ function Get-KasLoginDataFromParameters {
         KAS API supports three different login types: plain/sha1/session
         see https://kasapi.kasserver.com/dokumentation/phpdoc/
 
-        This plugin uses the types 'sha1' & 'session'.
-        This method accepts the parameters for type 'plain', but the data is converted to 'sha1' before being sent to the API.
-
         By using the type 'session' it is possible to reuse existing sessions when Posh-ACME is used as a part of a larger script.
+
+        All-Inkl.com users have received warnings that sha1 auth option may be discontinued as of Dec 2022.
 
     .PARAMETER paramSetName
         The name of the paramSet that was detected by the public methods of this plugin.

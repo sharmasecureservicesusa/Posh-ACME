@@ -2,7 +2,7 @@ Describe "New-Jws" {
 
     BeforeAll {
         $env:POSHACME_HOME = 'TestDrive:\'
-        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1')
+        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1') -Force
     }
 
     Context "Key Validation" {
@@ -24,6 +24,49 @@ Describe "New-Jws" {
                     url   = 'https://example.com'
                 }
                 { New-Jws -Key $keypair -Header $header -Payload '' } | Should -Not -Throw
+            }
+        }
+
+        Context 'ML-DSA signatures' {
+            It 'Signs <Algorithm> JWS messages with the matching key' -TestCases @(
+                @{ Algorithm = 'ML-DSA-44'; SignatureLength = 2420 }
+                @{ Algorithm = 'ML-DSA-65'; SignatureLength = 3309 }
+                @{ Algorithm = 'ML-DSA-87'; SignatureLength = 4627 }
+            ) {
+                InModuleScope Posh-ACME -Parameters @{ Algorithm = $Algorithm; SignatureLength = $SignatureLength } {
+                    param($Algorithm, $SignatureLength)
+                    $key = New-MLDsaKey -Algorithm $Algorithm
+                    $header = @{ alg = $Algorithm; kid = 'account'; nonce = 'nonce'; url = 'https://acme.test' }
+                    $jws = New-Jws $key $header '{"test":true}' | ConvertFrom-Json
+                    $protected = $jws.protected | ConvertFrom-Base64Url | ConvertFrom-Json
+                    $protected.alg | Should -BeExactly $Algorithm
+                    $signature = ConvertFrom-Base64Url $jws.signature -AsByteArray
+                    $signature.Length | Should -Be $SignatureLength
+
+                    $nativeType = 'System.Security.Cryptography.MLDsa' -as [type]
+                    if ($null -ne $nativeType -and $nativeType::IsSupported) {
+                        $native = $nativeType::ImportFromPem((ConvertTo-PemPrivateKey -Jwk $key))
+                        try {
+                            $message = [Text.Encoding]::ASCII.GetBytes("$($jws.protected).$($jws.payload)")
+                            $native.VerifyData($message, [byte[]]$signature, [byte[]]@()) | Should -BeTrue
+                        } finally { $native.Dispose() }
+                    }
+                }
+            }
+
+            It 'Rejects public-only, invalid, and mismatched keys' {
+                InModuleScope Posh-ACME {
+                    $key = New-MLDsaKey -Algorithm 'ML-DSA-44'
+                    $public = ConvertTo-MLDsaKey $key -PublicOnly
+                    $header = @{ alg = 'ML-DSA-44'; kid = 'account'; nonce = 'nonce'; url = 'https://acme.test' }
+                    { New-Jws $public $header '' } | Should -Throw '*private key*'
+                    $header.alg = 'ML-DSA-65'
+                    { New-Jws $key $header '' } | Should -Throw '*does not match*'
+                    $header.alg = 'ml-dsa-44'
+                    { New-Jws $key $header '' } | Should -Throw '*does not match*'
+                    $key.priv = 'invalid'
+                    { New-Jws $key $header '' -NoHeaderValidation } | Should -Throw
+                }
             }
         }
 

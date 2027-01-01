@@ -1,22 +1,27 @@
 function New-PAOrder {
     [CmdletBinding(SupportsShouldProcess,DefaultParameterSetName='FromScratch')]
     [OutputType('PoshACME.PAOrder')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidAssignmentToAutomaticVariable','')]
     param(
         [Parameter(ParameterSetName='FromScratch',Mandatory,Position=0)]
         [Parameter(ParameterSetName='ImportKey',Mandatory,Position=0)]
+        [ValidateScript({Test-IdentifierChars $_ -ThrowOnFail})]
         [string[]]$Domain,
         [Parameter(ParameterSetName='FromCSR',Mandatory,Position=0)]
+        [Alias('CSRString')]
         [string]$CSRPath,
         [Parameter(ParameterSetName='FromScratch',Position=1)]
-        [ValidateScript({Test-ValidKeyLength $_ -ThrowOnFail})]
-        [string]$KeyLength='2048',
+        [ValidateScript({Test-KeyLength $_ -ThrowOnFail})]
+        [string]$KeyLength='3072',
         [Parameter(ParameterSetName='ImportKey',Mandatory)]
         [string]$KeyFile,
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
-        [ValidateScript({Test-ValidPlugin $_ -ThrowOnFail})]
+        [ValidateScript({Test-PluginName $_ -ThrowOnFail})]
         [string[]]$Plugin,
         [hashtable]$PluginArgs,
+        [ValidateRange(0, 3650)]
+        [int]$LifetimeDays,
         [string[]]$DnsAlias,
         [Parameter(ParameterSetName='FromScratch')]
         [Parameter(ParameterSetName='ImportKey')]
@@ -26,48 +31,84 @@ function New-PAOrder {
         [switch]$AlwaysNewKey,
         [Parameter(ParameterSetName='FromScratch')]
         [Parameter(ParameterSetName='ImportKey')]
+        [string]$Subject,
+        [Parameter(ParameterSetName='FromScratch')]
+        [Parameter(ParameterSetName='ImportKey')]
         [string]$FriendlyName,
         [Parameter(ParameterSetName='FromScratch')]
         [Parameter(ParameterSetName='ImportKey')]
         [string]$PfxPass='poshacme',
         [Parameter(ParameterSetName='FromScratch')]
         [Parameter(ParameterSetName='ImportKey')]
-        [ValidateScript({Test-SecureStringNotNullOrEmpty $_ -ThrowOnFail})]
-        [securestring]$PfxPassSecure,
+        [securestring]$PfxPassSecure=[Net.NetworkCredential]::new('','poshacme').SecurePassword,
+        [Parameter(ParameterSetName='FromScratch')]
+        [Parameter(ParameterSetName='ImportKey')]
+        [switch]$UseModernPfxEncryption,
+        [Parameter(ParameterSetName='FromScratch')]
+        [Parameter(ParameterSetName='ImportKey')]
+        [switch]$UsePfxDerEncoding,
         [Parameter(ParameterSetName='FromScratch')]
         [Parameter(ParameterSetName='ImportKey')]
         [switch]$Install,
         [switch]$UseSerialValidation,
         [int]$DnsSleep=120,
+        [ValidateSet('dns-01','dns-persist-01','dns-account-01')]
+        [string]$DnsVariant,
         [int]$ValidationTimeout=60,
         [string]$PreferredChain,
-        [switch]$Force
+        [switch]$Force,
+        [string]$ReplacesCert,
+        [string]$Profile
     )
 
-    # Make sure we have an account configured
-    if (-not ($acct = Get-PAAccount)) {
-        try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-        catch { $PSCmdlet.ThrowTerminatingError($_) }
+    try {
+        # Make sure we have an account configured
+        if (-not ($acct = Get-PAAccount)) {
+            throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
+        }
+    }
+    catch { $PSCmdlet.ThrowTerminatingError($_) }
+
+    # If no key length was specified, prefer the account's default over the server's.
+    if ('FromScratch' -eq $PSCmdlet.ParameterSetName -and
+        -not $PSBoundParameters.ContainsKey('KeyLength'))
+    {
+        $server = Get-PAServer
+        $preferredKeyLength = if ($acct.CertKeyLength) {
+            $acct.CertKeyLength
+        } elseif ($server.CertKeyLength) {
+            $server.CertKeyLength
+        }
+        if ($preferredKeyLength) {
+            Test-KeyLength $preferredKeyLength -ThrowOnFail | Out-Null
+            $KeyLength = $preferredKeyLength
+        }
     }
 
     # If using a pre-generated CSR, extract the details so we can generate expected parameters
     if ('FromCSR' -eq $PSCmdlet.ParameterSetName) {
-        $CSRPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CSRPath)
         $csrDetails = Get-CsrDetails $CSRPath
 
         $Domain = $csrDetails.Domain
         $KeyLength = $csrDetails.KeyLength
-        $OCSPMustStaple = New-Object Management.Automation.SwitchParameter($csrDetails.OCSPMustStaple)
+        $OCSPMustStaple = [Management.Automation.SwitchParameter]::new($csrDetails.OCSPMustStaple)
+    }
+
+    # De-dupe the domain list if necessary
+    $domainCount = $Domain.Count
+    $Domain = $Domain | Select-Object -Unique
+    if ($domainCount -gt $Domain.Count) {
+        Write-Warning "One or more duplicate domain values found. Removing duplicates."
     }
 
     # If importing a key, make sure it's valid so we can set the appropriate KeyLength
     if ('ImportKey' -eq $PSCmdlet.ParameterSetName) {
         $KeyFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KeyFile)
         try {
-            $kLength = [string]::Empty
             # we don't actually care about the key object, just the parsed length
-            $null = New-PAKey -KeyFile $KeyFile -ParsedLength ([ref]$kLength)
-            $KeyLength = $kLength
+            $keyObj = New-PAKey -KeyFile $KeyFile
+            Test-KeyLength $keyObj.KeyLength -ThrowOnFail | Out-Null
+            $KeyLength = $keyObj.KeyLength
         }
         catch { $PSCmdlet.ThrowTerminatingError($_) }
     }
@@ -75,7 +116,7 @@ function New-PAOrder {
     # PfxPassSecure takes precedence over PfxPass if both are specified but we
     # need the value in plain text. So we'll just take over the PfxPass variable
     # to use for the rest of the function.
-    if ($PfxPassSecure) {
+    if ('PfxPassSecure' -in $PSBoundParameters.Keys) {
         # throw a warning if they also specified PfxPass
         if ('PfxPass' -in $PSBoundParameters.Keys) {
             Write-Warning "PfxPass and PfxPassSecure were both specified. Using value from PfxPassSecure."
@@ -105,10 +146,11 @@ function New-PAOrder {
 
         $oldDomains = (@($order.MainDomain) + @($order.SANs) | Sort-Object) -join ','
 
-        # skip confirmation if the Domains or KeyLength are different regardless
-        # of the original order status or if the order is pending but expired
+        # skip confirmation if the Domains, KeyLength, or Profile are different
+        # regardless of the original order status or if the order is pending but expired
         if ( ($order -and ($KeyLength -ne $order.KeyLength -or
-             ($oldDomains -ne ($Domain | Sort-Object) -join ',') -or
+             ($oldDomains -ne (($Domain | Sort-Object) -join ',')) -or
+             ($Profile -and $Profile -ne $order.Profile) -or
              ($order.status -eq 'pending' -and (Get-DateTimeOffsetNow) -gt ([DateTimeOffset]::Parse($order.expires))) ))) {
             # do nothing
 
@@ -119,7 +161,7 @@ function New-PAOrder {
                 "Existing order with status $($order.status).")) { return }
 
         # confirm if previous order not up for renewal
-        } elseif ($order -and $order.status -eq 'valid' -and
+        } elseif ($order -and $order.status -eq 'valid' -and $order.RenewAfter -and
                     (Get-DateTimeOffsetNow) -lt ([DateTimeOffset]::Parse($order.RenewAfter))) {
 
             if (-not $PSCmdlet.ShouldContinue("Do you wish to overwrite?",
@@ -142,10 +184,6 @@ function New-PAOrder {
         url   = $script:Dir.newOrder;
     }
 
-    # super lazy IPv4 address regex, but we just need to be able to
-    # distinguish from an FQDN
-    $reIPv4 = [regex]'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$'
-
     # build the payload object
     $payload = @{identifiers=@()}
     foreach ($d in $Domain) {
@@ -159,7 +197,7 @@ function New-PAOrder {
         # parsable as an IP address and should be sent as one rather than a
         # DNS name.
 
-        if ($d -match $reIPv4 -or $d -like '*:*') {
+        if (Test-IPShaped $d) {
             Write-Debug "$d identified as IP address. Attempting to parse."
             $ip = [ipaddress]$d
 
@@ -170,19 +208,88 @@ function New-PAOrder {
         }
 
     }
+
+    # add the requested certificate lifetime if specified
+    if ($LifetimeDays) {
+        $now = [DateTimeOffset]::UtcNow
+        $notBefore = $now.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        $notAfter = $now.AddDays($LifetimeDays).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        $payload.notBefore = $notBefore
+        $payload.notAfter = $notAfter
+    }
+
+    # Add the ARI replaces field if supported and specified
+    # https://www.rfc-editor.org/rfc/rfc9773.html#section-5
+    if ($ReplacesCert -and -not (Get-PAServer).DisableARI -and (Get-PAServer).renewalInfo) {
+        $payload.replaces = $ReplacesCert
+    }
+
+    # Add the cert profile if specified
+    # https://www.ietf.org/archive/id/draft-aaron-acme-profiles-00.html
+    if ($Profile) {
+        if ($Profile -in (Get-PAProfile).Profile) {
+            $payload.profile = $Profile
+        } else {
+            Write-Warning "Profile '$Profile' is not currently supported on this ACME server. Ignoring profile selection."
+        }
+    }
+
     $payloadJson = $payload | ConvertTo-Json -Depth 5 -Compress
 
     # send the request
     try {
         $response = Invoke-ACME $header $payloadJson $acct -EA Stop
-    } catch { throw }
+    } catch {
+        # ACME server should send HTTP 409 Conflict status if we tried to specify
+        # a 'replaces' value that has already been replaced. So if we get that,
+        # retry the request without that field included.
+        # It will also send HTTP 404 for various other reasons that it can't find
+        # the cert to be replaced.
+        if ($_.Exception.Data.status -in 404,409) {
+            Write-Warning $_.Exception.Data.detail
+            Write-Verbose "Resubmitting new order without 'replaces' field."
+            $payload.Remove('replaces')
+            $payloadJson = $payload | ConvertTo-Json -Depth 5 -Compress
+            try {
+                $response = Invoke-ACME $header $payloadJson $acct -EA Stop
+            } catch { throw }
+        } else {
+            throw
+        }
+    }
 
     # process the response
     $order = $response.Content | ConvertFrom-Json
     $order.PSObject.TypeNames.Insert(0,'PoshACME.PAOrder')
 
+    # Work around KeyFactor ACME bug that fails to include the expires field when required
+    # https://www.rfc-editor.org/rfc/rfc8555.html#section-7.1.3
+    if ($order.status -in 'pending','valid' -and -not $order.expires) {
+        $order | Add-Member 'expires' '9999-12-31T23:59:59Z' -Force # [DateTime]::MaxValue.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Write-Warning "Invalid ACME response from CA. Order object has status $($order.status) but is missing the 'expires' field which violates RFC8555 section 7.1.3. Please notify your CA. Using alternative value $($order.expires)."
+    }
+
     # fix any dates that may have been parsed by PSCore's JSON serializer
     $order.expires = Repair-ISODate $order.expires
+
+    # add the location from the header
+    if ($response.Headers.ContainsKey('Location')) {
+        $location = $response.Headers['Location'] | Select-Object -First 1
+        Write-Debug "Adding location $location"
+        $order | Add-Member -MemberType NoteProperty -Name 'location' -Value $location
+    } else {
+        try { throw 'No Location header found in newOrder output' }
+        catch { $PSCmdlet.ThrowTerminatingError($_) }
+    }
+
+    # Make sure the returned order isn't a duplicate of one we already have a copy
+    # of locally. This can happen with Let's Encrypt when an existing order with the
+    # same identifiers is still in the 'pending' or 'ready' state.
+    $orderConflict = Get-PAOrder -List | Where-Object { $_.location -eq $location -and $_.Name -ne $Name }
+    if ($orderConflict) {
+        try { throw "ACME Server returned duplicate order details that match existing local order '$($orderConflict.Name)'" }
+        catch { $PSCmdlet.ThrowTerminatingError($_) }
+    }
 
     # Per https://tools.ietf.org/html/rfc8555#section-7.1.3
     # In the returned order object, there is no guarantee that the list of identifiers
@@ -220,17 +327,21 @@ function New-PAOrder {
         KeyLength           = $KeyLength
         CertExpires         = $null
         RenewAfter          = $null
+        ARIRetryAfter       = $null
         OCSPMustStaple      = $OCSPMustStaple.IsPresent
         Plugin              = @('Manual')
         DnsAlias            = $null
         DnsSleep            = $DnsSleep
+        DnsVariant          = $DnsVariant
         ValidationTimeout   = $ValidationTimeout
+        Subject             = $Subject
         FriendlyName        = $FriendlyName
         PfxPass             = $PfxPass
         Install             = $Install.IsPresent
         UseSerialValidation = $UseSerialValidation.IsPresent
         PreferredChain      = $PreferredChain
         AlwaysNewKey        = $AlwaysNewKey.IsPresent
+        LifetimeDays        = $null
     }
 
     # override AlwaysNewKey if they're importing the private key
@@ -256,15 +367,14 @@ function New-PAOrder {
     if ('DnsAlias' -in $PSBoundParameters.Keys) {
         $order.DnsAlias = @($DnsAlias)
     }
-
-    # add the location from the header
-    if ($response.Headers.ContainsKey('Location')) {
-        $location = $response.Headers['Location'] | Select-Object -First 1
-        Write-Debug "Adding location $location"
-        $order | Add-Member -MemberType NoteProperty -Name 'location' -Value $location
-    } else {
-        try { throw 'No Location header found in newOrder output' }
-        catch { $PSCmdlet.ThrowTerminatingError($_) }
+    if ('LifetimeDays' -in $PSBoundParameters.Keys) {
+        $order.LifetimeDays = $LifetimeDays
+    }
+    if ('UseModernPfxEncryption' -in $PSBoundParameters.Keys) {
+        $order | Add-Member UseModernPfxEncryption $UseModernPfxEncryption.IsPresent -Force
+    }
+    if ('UsePfxDerEncoding' -in $PSBoundParameters.Keys) {
+        $order | Add-Member UsePfxDerEncoding $UsePfxDerEncoding.IsPresent -Force
     }
 
     # add the Name and Folder properties
@@ -281,12 +391,10 @@ function New-PAOrder {
         Export-PluginArgs -Order $order -PluginArgs $PluginArgs
     }
 
-    # Make a local copy of the specified CSR file
+    # Make a local copy of the specified CSR
     if ('FromCSR' -eq $PSCmdlet.ParameterSetName) {
         $csrDest = Join-Path $order.Folder 'request.csr'
-        if ($CSRPath -ne $csrDest) {
-            Copy-Item -Path $CSRPath -Destination $csrDest
-        }
+        Export-Pem $csrDetails.Pem $csrDest
     }
 
     # Determine whether to remove the old private key. This is necessary if it exists
@@ -318,104 +426,4 @@ function New-PAOrder {
     }
 
     return $order
-
-
-
-
-    <#
-    .SYNOPSIS
-        Create a new order on the current ACME account.
-
-    .DESCRIPTION
-        Creating an ACME order is the first step of the certificate request process. To create a SAN certificate with multiple names, include them all in an array for the -Domain parameter. The first name in the list will be considered the "MainDomain" and will also be in the certificate subject field. LetsEncrypt currently limits SAN certificates to 100 names.
-
-        Be aware that only one order per MainDomain per ACME Account can exist with this module. Subsequent orders that have the same MainDomain will overwrite previous orders and certificates under the assumption that you are trying to renew or update the certificate with additional names.
-
-    .PARAMETER Domain
-        One or more domain names to include in this order/certificate. The first one in the list will be considered the "MainDomain" and be set as the subject of the finalized certificate.
-
-    .PARAMETER CSRPath
-        The path to a pre-made certificate request file in PEM (Base64) format. This is useful for appliances that need to generate their own keys and cert requests.
-
-    .PARAMETER KeyLength
-        The type and size of private key to use. For RSA keys, specify a number between 2048-4096 (divisible by 128). For ECC keys, specify either 'ec-256' or 'ec-384'. Defaults to '2048'.
-
-    .PARAMETER KeyFile
-        The path to an existing EC or RSA private key file. This will attempt to create the order using the specified key as the certificate's private key.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain. If not specified, defaults to the first domain in the order.
-
-    .PARAMETER Plugin
-        One or more validation plugin names to use for this order's challenges. If no plugin is specified, the DNS "Manual" plugin will be used. If the same plugin is used for all domains in the order, you can just specify it once. Otherwise, you should specify as many plugin names as there are domains in the order and in the same sequence as the order.
-
-    .PARAMETER PluginArgs
-        A hashtable containing the plugin arguments to use with the specified Plugin list. So if a plugin has a -MyText string and -MyNumber integer parameter, you could specify them as @{MyText='text';MyNumber=1234}.
-
-    .PARAMETER DnsAlias
-        One or more FQDNs that DNS challenges should be published to instead of the certificate domain's zone. This is used in advanced setups where a CNAME in the certificate domain's zone has been pre-created to point to the alias's FQDN which makes the ACME server check the alias domain when validation challenge TXT records. If the same alias is used for all domains in the order, you can just specify it once. Otherwise, you should specify as many alias FQDNs as there are domains in the order and in the same sequence as the order.
-
-    .PARAMETER OCSPMustStaple
-        If specified, the certificate generated for this order will have the OCSP Must-Staple flag set.
-
-    .PARAMETER AlwaysNewKey
-        If specified, the order will be configured to always generate a new private key during each renewal. Otherwise, the old key is re-used if it exists.
-
-    .PARAMETER FriendlyName
-        Set a friendly name for the certificate. This will populate the "Friendly Name" field in the Windows certificate store when the PFX is imported. Defaults to the first item in the Domain parameter.
-
-    .PARAMETER PfxPass
-        Set the export password for generated PFX files. Defaults to 'poshacme'. When the PfxPassSecure parameter is specified, this parameter is ignored.
-
-    .PARAMETER PfxPassSecure
-        Set the export password for generated PFX files using a SecureString value. When this parameter is specified, the PfxPass parameter is ignored.
-
-    .PARAMETER Install
-        If specified, the certificate generated for this order will be imported to the local computer's Personal certificate store.
-
-    .PARAMETER UseSerialValidation
-        If specified, the names in the order will be validated individually rather than all at once. This can significantly increase the time it takes to process validations and should only be used for plugins that require it. The plugin's usage guide should indicate whether it is required.
-
-    .PARAMETER DnsSleep
-        Number of seconds to wait for DNS changes to propagate before asking the ACME server to validate DNS challenges.
-
-    .PARAMETER ValidationTimeout
-        Number of seconds to wait for the ACME server to validate the challenges after asking it to do so. If the timeout is exceeded, an error will be thrown.
-
-    .PARAMETER PreferredChain
-        If the CA offers multiple certificate chains, prefer the chain with an issuer matching this Subject Common Name. If no match, the default offered chain will be used.
-
-    .PARAMETER Force
-        If specified, confirmation prompts that may have been generated will be skipped.
-
-    .EXAMPLE
-        New-PAOrder site1.example.com
-
-        Create a new order for the specified domain using the default key length.
-
-    .EXAMPLE
-        New-PAOrder -Domain 'site1.example.com','site2.example.com','site3.example.com'
-
-        Create a new SAN order for the specified domains using the default key length.
-
-    .EXAMPLE
-        New-PAOrder site1.example.com 4096
-
-        Create a new order for the specified domain using an RSA 4096 bit key.
-
-    .EXAMPLE
-        New-PAOrder 'site1.example.com','site2.example.com' ec-384 -Force
-
-        Create a new SAN order for the specified domains using an ECC key using P-384 curve that ignores any confirmations.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAOrder
-
-    .LINK
-        Set-PAOrder
-
-    #>
 }

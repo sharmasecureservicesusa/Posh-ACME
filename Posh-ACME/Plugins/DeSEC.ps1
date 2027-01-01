@@ -8,20 +8,32 @@ function Add-DnsTxt {
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
+        [securestring]$DSCToken,
+        [Parameter(ParameterSetName='DeprecatedSecure',Mandatory,Position=2)]
         [securestring]$DSToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DSTokenInsecure,
-        [Parameter()]
-        [int]$DSTTL = 300,
+        [Parameter(ParameterSetName='DeprecatedSecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
+        [int]$DSTTL = 3600,
+        [Parameter(ParameterSetName='Secure')]
+        [int]$DSCTTL = 3600,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     # convert the secure token to a normal string
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DSTokenInsecure = (New-Object PSCredential ("user", $DSToken)).GetNetworkCredential().Password
+        $token = [pscredential]::new('a',$DSCToken).GetNetworkCredential().Password
+    } elseif ('DeprecatedSecure' -eq $PSCmdlet.ParameterSetName) {
+        $token = [pscredential]::new('a',$DSToken).GetNetworkCredential().Password
+        $DSCTTL = $DSTTL
+    } else {
+        # DeprecatedInsecure
+        $token = $DSTokenInsecure
+        $DSCTTL = $DSTTL
     }
-    $AuthHeader = @{ Authorization = "Token $($DSTokenInsecure)" }
+    $AuthHeader = @{ Authorization = "Token $($token)" }
 
     try {
         $rrset, $recordUri, $domain, $subname = Find-DeSECRRset $RecordName $AuthHeader
@@ -43,7 +55,7 @@ function Add-DnsTxt {
                 subname = $subname
                 "type" = "TXT"
                 records = @("`"$TxtValue`"")
-                ttl = $DSTTL
+                ttl = $DSCTTL
             } | ConvertTo-Json
 
             Write-Verbose "Creating new RRset for record $RecordName with value $TxtValue."
@@ -66,21 +78,27 @@ function Add-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
 
-    .PARAMETER DSToken
+    .PARAMETER DSCToken
         The deSEC API authentication token for your account.
+
+    .PARAMETER DSToken
+        (DEPRECATED) The deSEC API authentication token for your account.
 
     .PARAMETER DSTokenInsecure
-        The deSEC API authentication token for your account.
+        (DEPRECATED) The deSEC API authentication token for your account.
+
+    .PARAMETER DSCTTL
+        The TTL of new TXT record (default 3600).
 
     .PARAMETER DSTTL
-        The TTL of new TXT record (default 300).
+        (DEPRECATED) The TTL of new TXT record (default 3600).
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        $DSToken = ConvertTo-SecureString 'token-value' -AsPlainText -Force
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $DSToken
+        $token = ConvertTo-SecureString 'token-value' -AsPlainText -Force
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -94,18 +112,30 @@ function Remove-DnsTxt {
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
+        [securestring]$DSCToken,
+        [Parameter(ParameterSetName='DeprecatedSecure',Mandatory,Position=2)]
         [securestring]$DSToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$DSTokenInsecure,
+        [Parameter(ParameterSetName='DeprecatedSecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
+        [int]$DSTTL = 3600,
+        [Parameter(ParameterSetName='Secure')]
+        [int]$DSCTTL = 3600,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
     # convert the secure token to a normal string
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $DSTokenInsecure = (New-Object PSCredential ("user", $DSToken)).GetNetworkCredential().Password
+        $token = [pscredential]::new('a',$DSCToken).GetNetworkCredential().Password
+    } elseif ('DeprecatedSecure' -eq $PSCmdlet.ParameterSetName) {
+        $token = [pscredential]::new('a',$DSToken).GetNetworkCredential().Password
+    } else {
+        # DeprecatedInsecure
+        $token = $DSTokenInsecure
     }
-    $AuthHeader = @{ Authorization = "Token $($DSTokenInsecure)" }
+    $AuthHeader = @{ Authorization = "Token $($token)" }
 
     # get existing record
     try {
@@ -144,18 +174,27 @@ function Remove-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
 
-    .PARAMETER DSToken
+    .PARAMETER DSCToken
         The deSEC API authentication token for your account.
 
+    .PARAMETER DSToken
+        (DEPRECATED) The deSEC API authentication token for your account.
+
     .PARAMETER DSTokenInsecure
-        The deSEC API authentication token for your account.
+        (DEPRECATED) The deSEC API authentication token for your account.
+
+    .PARAMETER DSCTTL
+        The TTL of new TXT record (default 3600).
+
+    .PARAMETER DSTTL
+        (DEPRECATED) The TTL of new TXT record (default 3600).
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        $DSToken = ConvertTo-SecureString 'token-value' -AsPlainText -Force
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $DSToken
+        $token = ConvertTo-SecureString 'token-value' -AsPlainText -Force
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -197,25 +236,25 @@ function Find-DeSECRRset {
     )
 
     Write-Verbose "Attempting to find hosted zone for $RecordName"
-    if (!($domain = Find-DeSECZone $RecordName $AuthHeader)) {
+    if (!($zoneName = Find-DeSECZone $RecordName $AuthHeader)) {
         throw "Unable to find deSEC hosted zone for $RecordName"
     }
 
-    $subname = ($RecordName -ireplace [regex]::Escape($domain), [string]::Empty).TrimEnd('.')
+    $subname = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     # .NET thinks all URLS are Windows filenames (no trailing dot)
     # replace trailing ... with escaped %2e%2e%2e
     # https://stackoverflow.com/questions/856885/httpwebrequest-to-url-with-dot-at-the-end
-    $recordUri = "/domains/$($domain)/rrsets/$($subname)%2e%2e%2e/TXT/"
+    $recordUri = "/domains/$($zoneName)/rrsets/$($subname)%2e%2e%2e/TXT/"
     Write-Debug "$RecordName has URI: $recordUri"
 
     # get existing record
     try {
         $rrset = Invoke-deSEC $recordUri $AuthHeader
-        return $rrset, $recordUri, $domain, $subname
+        return $rrset, $recordUri, $zoneName, $subname
     } catch {
         if (404 -eq $_.Exception.Response.StatusCode) {
-            return $null, $null, $domain, $subname
+            return $null, $null, $zoneName, $subname
         }
         throw
     }
@@ -241,7 +280,8 @@ function Find-DeSECZone {
 
     # get the list of available zones
     try {
-        $zones = (Invoke-deSEC "/domains/" $AuthHeader).name
+        $resp = Invoke-deSEC "/domains/" $AuthHeader
+        $zones = @($resp.name)
     } catch { throw }
 
     # Since the provider could be hosting both apex and sub-zones, we need to find the closest/deepest
@@ -289,17 +329,25 @@ function Invoke-DeSEC {
         Method = $Method
         Headers = $AuthHeader
         ErrorAction = 'Stop'
+        Verbose = $false
     }
+    Write-Debug "$($Method.ToString().ToUpper()) $($queryParams.Uri)"
+
     if ($Body) {
         $queryParams.ContentType = 'application/json'
         $queryParams.Body = $Body
+        Write-Debug $Body
     }
 
     $retryHeader = 'Retry-After'
     $retrySeconds = 30  # default in case the header is missing from the response
     do {
         $retry = $false
-        try { Invoke-RestMethod @queryParams @script:UseBasic }
+        try {
+            $resp = Invoke-WebRequest @queryParams @script:UseBasic
+            Write-Debug "Response: $($resp.Content)"
+            return ($resp.Content | ConvertFrom-Json)
+        }
         catch {
             # re-throw anything other than HTTP 429
             if (429 -ne $_.Exception.Response.StatusCode) {

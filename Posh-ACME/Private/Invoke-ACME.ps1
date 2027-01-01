@@ -9,8 +9,8 @@ function Invoke-ACME {
         [Parameter(ParameterSetName='Account',Mandatory,Position=2)]
         [PSTypeName('PoshACME.PAAccount')]$Account,
         [Parameter(ParameterSetName='RawKey',Mandatory,Position=2)]
-        [ValidateScript({Test-ValidKey $_ -ThrowOnFail})]
-        [Security.Cryptography.AsymmetricAlgorithm]$Key,
+        [ValidateScript({Test-Key $_ -PrivateOnly -ThrowOnFail})]
+        [object]$Key,
         [switch]$NoRetry
     )
 
@@ -54,17 +54,23 @@ function Invoke-ACME {
             Headers = $script:COMMON_HEADERS
             ErrorAction = 'Stop'
             Verbose = $false
+            Debug = $false
         }
 
         Write-Debug "POST $($iwrSplat.Uri)`n$Jws"
         $response = Invoke-WebRequest @iwrSplat @script:UseBasic
 
         if ($response -and $response.Content) {
-            if ($response.Headers['Content-Type'] -notlike 'application/pem-certificate-chain*') {
-                Write-Debug "ACME Response: `n$($response.Content)"
-            } else {
-                Write-Debug "ACME Response: (binary)"
-            }
+            try {
+                $mimeType = $response.Headers['Content-Type']
+                if ($mimeType -like 'application/pem-certificate-chain*' -or
+                    $response.Content -is [array])
+                {
+                    Write-Debug "ACME Response ($mimeType) (byte-array):`n$([Text.Encoding]::UTF8.GetString($response.Content))"
+                } else {
+                    Write-Debug "ACME Response ($mimeType):`n$($response.Content)"
+                }
+            } catch { Write-Debug "Error decoding ACME response: $_" }
         }
 
         # update the next nonce if it was sent
@@ -161,17 +167,8 @@ function Invoke-ACME {
             return (Invoke-ACME $Header $PayloadJson -Key $acctKey -NoRetry)
         }
 
-        # Work around BuyPass bug that sends some errors with a "details" (plural) property
-        # instead of "detail" (singular) and no "type" property.
-        if (-not $acmeError.detail -and $acmeError.details) {
-            $acmeError | Add-Member 'detail' $acmeError.details -Force
-        }
-        if (-not $acmeError.type) {
-            $acmeError | Add-Member 'type' 'urn:ietf:params:acme:error:malformed' -Force
-        }
-
         # throw the converted AcmeException
-        throw [AcmeException]::new($acmeError.detail,$acmeError)
+        throw [AcmeException]::new($acmeError.detail,$acmeError,$ex)
     }
 
 
@@ -195,7 +192,8 @@ function Invoke-ACME {
         An existing ACME account object such as the output from Get-PAAccount.
 
     .PARAMETER Key
-        A raw RSA or EC key object. This is usually only necessary when creating a new ACME account.
+        A raw RSA or EC key object, or an ML-DSA key dictionary. This is usually only necessary when creating a new ACME account.
+        For providers without a public-only indicator, private key parameters must be exportable for validation.
 
     .PARAMETER NoRetry
         If specified, don't retry on bad nonce errors. Occasionally, the nonce provided in an ACME message will be rejected. By default, this function requests a new nonce once and tries to send the message again before giving up.

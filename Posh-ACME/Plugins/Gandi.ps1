@@ -1,41 +1,55 @@
 function Get-CurrentPluginType { 'dns-01' }
 
 function Add-DnsTxt {
-    [CmdletBinding(DefaultParameterSetName='Secure')]
+    [CmdletBinding(DefaultParameterSetName='PAT')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
+        [Parameter(ParameterSetName='PAT')]
+        [securestring]$GandiPAT,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$GandiToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$GandiTokenInsecure,
+        [string]$GandiApiBaseUrl = 'https://api.gandi.net/v5/livedns',
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
-    # un-secure the password so we can add it to the auth header
-    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $GandiTokenInsecure = (New-Object PSCredential "user",$GandiToken).GetNetworkCredential().Password
+    # Build the appropriate auth header depending on what type of token was used.
+    $RestHeaders = @{Accept = 'application/json'}
+    if ('PAT' -eq $PSCmdlet.ParameterSetName) {
+        $pat = [pscredential]::new('a',$GandiPAT).GetNetworkCredential().Password
+        $RestHeaders.Authorization = "Bearer $pat"
     }
-    $restParams = @{
-        Headers = @{
-            'X-Api-Key' = $GandiTokenInsecure
-            Accept = 'application/json'
+    else {
+        if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+            $GandiTokenInsecure = [pscredential]::new('a',$GandiToken).GetNetworkCredential().Password
         }
-        ContentType = 'application/json'
+        $RestHeaders.Authorization = "Apikey $GandiTokenInsecure"
     }
 
     # get the zone name for our record
-    $zoneName = Find-GandiZone $RecordName $restParams
+    $zoneName = Find-GandiZone $RecordName $RestHeaders $GandiApiBaseUrl
     Write-Debug "Found zone $zoneName"
 
     # find the matching TXT record if it exists
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
-    $recUrl = "https://dns.api.gandi.net/api/v5/domains/$zoneName/records/$recShort/TXT"
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+    if (-not $recShort) { $recShort = '@' }
+    $recUrl = "$GandiApiBaseUrl/domains/$zoneName/records/$recShort/TXT"
     try {
-        $rec = Invoke-RestMethod $recUrl @restParams @script:UseBasic -EA Stop
+        $queryParams = @{
+            Uri = $recUrl
+            Headers = $RestHeaders
+            ContentType = 'application/json'
+            Verbose = $false
+            ErrorAction = 'Stop'
+        }
+        Write-Debug "GET $($queryParams.Uri)"
+        $rec = Invoke-RestMethod @queryParams @script:UseBasic
+        Write-Debug "Response:`n$($rec | ConvertTo-Json)"
     } catch {}
 
     if ($rec -and "`"$TxtValue`"" -in $rec.rrset_values) {
@@ -44,24 +58,28 @@ function Add-DnsTxt {
         if (-not $rec) {
             # add new record
             Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
-            $body = @{rrset_values=@("`"$TxtValue`"")}
-            Write-Debug "Sending body:`n$(($body | ConvertTo-Json))"
-            $bodyJson = $body | ConvertTo-Json -Compress
-            try {
-                Invoke-RestMethod $recUrl -Method Post -Body $bodyJson `
-                    @restParams @script:UseBasic -EA Stop | Out-Null
-            } catch { throw }
+            $queryParams = @{
+                Method = 'POST'
+                Body = (@{rrset_values=@("`"$TxtValue`"")} | ConvertTo-Json -Compress)
+            }
         } else {
             # update the existing record
             Write-Verbose "Updating a TXT record for $RecordName with value $TxtValue"
-            $body = @{rrset_values=(@($rec.rrset_values) + @("`"$TxtValue`""))}
-            Write-Debug "Sending body:`n$(($body | ConvertTo-Json))"
-            $bodyJson = $body | ConvertTo-Json -Compress
-            try {
-                Invoke-RestMethod $recUrl -Method Put -Body $bodyJson `
-                    @restParams @script:UseBasic -EA Stop | Out-Null
-            } catch { throw }
+            $queryParams = @{
+                Method = 'PUT'
+                Body = (@{rrset_values=(@($rec.rrset_values) + @("`"$TxtValue`""))} | ConvertTo-Json -Compress)
+            }
         }
+
+        $queryParams.Uri = $recUrl
+        $queryParams.Headers = $RestHeaders
+        $queryParams.ContentType = 'application/json'
+        $queryParams.Verbose = $false
+        $queryParams.ErrorAction = 'Stop'
+        try {
+            Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body)"
+            Invoke-RestMethod @queryParams @script:UseBasic | Out-Null
+        } catch { throw }
     }
 
     <#
@@ -78,10 +96,13 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER GandiToken
-        The API token for your Gandi account. This SecureString version should only be used on Windows.
+        The API token for your Gandi account.
 
     .PARAMETER GandiTokenInsecure
-        The API token for your Gandi account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The API token for your Gandi account.
+
+    .PARAMETER GandiApiBaseUrl
+        (Optional) The base URL for the Gandi API. Defaults to 'https://api.gandi.net/v5/livedns' and should only be changed if Gandi changes their API URL.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -91,50 +112,59 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Adds a TXT record using a securestring object for GandiToken. (Only works on Windows)
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Adds a TXT record using a standard string object for GandiTokenInsecure. (Use this on non-Windows)
     #>
 }
 
 function Remove-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='PAT')]
     param(
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
+        [Parameter(ParameterSetName='PAT')]
+        [securestring]$GandiPAT,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$GandiToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$GandiTokenInsecure,
+        [string]$GandiApiBaseUrl = 'https://api.gandi.net/v5/livedns',
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
-    # un-secure the password so we can add it to the auth header
-    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $GandiTokenInsecure = (New-Object PSCredential "user",$GandiToken).GetNetworkCredential().Password
+    # Build the appropriate auth header depending on what type of token was used.
+    $RestHeaders = @{Accept = 'application/json'}
+    if ('PAT' -eq $PSCmdlet.ParameterSetName) {
+        $pat = [pscredential]::new('a',$GandiPAT).GetNetworkCredential().Password
+        $RestHeaders.Authorization = "Bearer $pat"
     }
-    $restParams = @{
-        Headers = @{
-            'X-Api-Key' = $GandiTokenInsecure
-            Accept = 'application/json'
+    else {
+        if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+            $GandiTokenInsecure = [pscredential]::new('a',$GandiToken).GetNetworkCredential().Password
         }
-        ContentType = 'application/json'
+        $RestHeaders.'X-Api-Key' = $GandiTokenInsecure
     }
 
     # get the zone name for our record
-    $zoneName = Find-GandiZone $RecordName $restParams
+    $zoneName = Find-GandiZone $RecordName $RestHeaders $GandiApiBaseUrl
     Write-Debug "Found zone $zoneName"
 
     # find the matching TXT record if it exists
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
-    $recUrl = "https://dns.api.gandi.net/api/v5/domains/$zoneName/records/$recShort/TXT"
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
+    if (-not $recShort) { $recShort = '@' }
+    $recUrl = "$GandiApiBaseUrl/domains/$zoneName/records/$recShort/TXT"
     try {
-        $rec = Invoke-RestMethod $recUrl @restParams @script:UseBasic -EA Stop
+        $queryParams = @{
+            Uri = $recUrl
+            Headers = $RestHeaders
+            ContentType = 'application/json'
+            Verbose = $false
+            ErrorAction = 'Stop'
+        }
+        Write-Debug "GET $($queryParams.Uri)"
+        $rec = Invoke-RestMethod @queryParams @script:UseBasic
+        Write-Debug "Response:`n$($rec | ConvertTo-Json)"
     } catch {}
 
     if ($rec -and "`"$TxtValue`"" -in $rec.rrset_values) {
@@ -142,21 +172,28 @@ function Remove-DnsTxt {
             # remove just the value we care about
             Write-Verbose "Removing $TxtValue from TXT record for $RecordName"
             $otherVals = $rec.rrset_values | Where-Object { $_ -ne "`"$TxtValue`"" }
-            $body = @{rrset_values=@($otherVals)}
-            Write-Debug "Sending body:`n$(($body | ConvertTo-Json))"
-            $bodyJson =  $body | ConvertTo-Json -Compress
-            try {
-                Invoke-RestMethod $recUrl -Method Put -Body $bodyJson `
-                    @restParams @script:UseBasic -EA Stop | Out-Null
-            } catch { throw }
+            $queryParams = @{
+                Method = 'PUT'
+                Body = (@{rrset_values=@($otherVals)} | ConvertTo-Json -Compress)
+            }
         } else {
             # delete the whole record because this value is the last one
             Write-Verbose "Removing TXT record for $RecordName"
-            try {
-                Invoke-RestMethod $recUrl -Method Delete `
-                    @restParams @script:UseBasic -EA Stop | Out-Null
-            } catch { throw }
+            $queryParams = @{
+                Method = 'DELETE'
+            }
         }
+
+        $queryParams.Uri = $recUrl
+        $queryParams.Headers = $RestHeaders
+        $queryParams.ContentType = 'application/json'
+        $queryParams.Verbose = $false
+        $queryParams.ErrorAction = 'Stop'
+        try {
+            Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body)"
+            Invoke-RestMethod @queryParams @script:UseBasic | Out-Null
+        } catch { throw }
+
     } else {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
     }
@@ -176,10 +213,13 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER GandiToken
-        The API token for your Gandi account. This SecureString version should only be used on Windows.
+        The API token for your Gandi account.
 
     .PARAMETER GandiTokenInsecure
-        The API token for your Gandi account. This standard String version should be used on non-Windows OSes.
+        (DEPRECATED) The API token for your Gandi account.
+
+    .PARAMETER GandiApiBaseUrl
+        (Optional) The base URL for the Gandi API. Defaults to 'https://api.gandi.net/v5/livedns' and should only be changed if Gandi changes their API URL.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -189,11 +229,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Removes a TXT record using a securestring object for GandiToken. (Only works on Windows)
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'token'
-
-        Removes a TXT record using a standard string object for GandiTokenInsecure. (Use this on non-Windows)
     #>
 }
 
@@ -228,7 +263,9 @@ function Find-GandiZone {
         [Parameter(Mandatory,Position=0)]
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
-        [hashtable]$RestParams
+        [hashtable]$RestHeaders,
+        [Parameter(Position=2)]
+        [string]$ApiBaseUrl = 'https://api.gandi.net/v5/livedns'
     )
 
     # setup a module variable to cache the record to zone mapping
@@ -252,15 +289,24 @@ function Find-GandiZone {
     $pieces = $RecordName.Split('.')
     for ($i=0; $i -lt ($pieces.Count-1); $i++) {
         $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
-        Write-Debug "Checking $zoneTest"
         try {
-            Invoke-RestMethod "https://dns.api.gandi.net/api/v5/domains/$zoneTest" `
-                @RestParams @script:UseBasic -EA Stop | Out-Null
+            $queryParams = @{
+                Uri = "$ApiBaseUrl/domains/$zoneTest"
+                Headers = $RestHeaders
+                Verbose = $false
+                ErrorAction = 'Stop'
+            }
+            Write-Debug "GET $($queryParams.Uri)"
+            $resp = Invoke-RestMethod @queryParams @script:UseBasic
+            Write-Debug "Response:`n$($resp | ConvertTo-Json -Dep 10)"
             $script:GandiRecordZones.$RecordName = $zoneTest
             return $zoneTest
-        } catch {}
+        } catch {
+            if (404 -ne $_.Exception.Response.StatusCode) {
+                throw
+            }
+        }
     }
 
-    return $null
-
+    throw "Unable to find zone matching $RecordName"
 }

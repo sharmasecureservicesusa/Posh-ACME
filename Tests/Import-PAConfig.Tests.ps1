@@ -4,7 +4,7 @@ Describe "Import-PAConfig" {
         # copy a fake config root to the test drive
         Get-ChildItem "$PSScriptRoot\TestFiles\ConfigRoot\" | Copy-Item -Dest 'TestDrive:\' -Recurse
         $env:POSHACME_HOME = 'TestDrive:\'
-        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1')
+        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1') -Force
     }
 
     Context "Module Load - Complete Config" {
@@ -170,7 +170,7 @@ Describe "Import-PAConfig" {
             InModuleScope Posh-ACME {
                 Mock Set-CertValidation {}
 
-                Import-PAConfig -Level 'Server'
+                Import-PAConfig -Level 'Server' -NoRefresh
 
                 $script:Dir.Folder       | Should -Be (Join-Path $TestDrive 'srvr2')
                 $script:Dir.location     | Should -Be 'https://acme2.test/directory'
@@ -213,6 +213,33 @@ Describe "Import-PAConfig" {
             $xmlPath      | Should -Not -Exist
             "$xmlPath.v3" | Should -Exist
             Get-Content "$xmlPath.v3" -Raw | Should -Be $xmlContent
+        }
+    }
+
+    Context 'ML-DSA account migration' {
+        It 'Adds the public JWK and RFC thumbprint to an account' {
+            InModuleScope Posh-ACME {
+                $folder = Join-Path $TestDrive 'mldsa-migration'
+                $accountFolder = Join-Path $folder 'account'
+                New-Item -ItemType Directory -Path $accountFolder -Force | Out-Null
+                $accountFile = Join-Path $accountFolder 'acct.json'
+                $key = New-MLDsaKey -Algorithm 'ML-DSA-44' -Seed ([byte[]]::new(32))
+                @{ key = ($key | ConvertTo-Jwk) } | ConvertTo-Json -Depth 5 |
+                    Out-File $accountFile -Force
+
+                $oldDir = $script:Dir
+                try {
+                    $script:Dir = [pscustomobject]@{ Folder = $folder }
+                    Import-PAConfig -Level Account
+                    $account = Get-Content $accountFile -Raw | ConvertFrom-Json
+                    $account.pubkey.PSObject.Properties.Name | Should -BeExactly @('alg', 'kty', 'pub')
+                    $account.pubkey.pub | Should -BeExactly $key.pub
+                    $account.thumbprint | Should -BeExactly 'T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o'
+                    $account.key.priv | Should -BeExactly $key.priv
+                } finally {
+                    $script:Dir = $oldDir
+                }
+            }
         }
     }
 

@@ -2,11 +2,11 @@ function Remove-PAServer {
     [CmdletBinding(SupportsShouldProcess,DefaultParameterSetName='DirUrl')]
     param(
         [Parameter(Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidDirUrl $_ -ThrowOnFail})]
+        [ValidateScript({Test-DirUrl $_ -ThrowOnFail})]
         [Alias('location')]
         [string]$DirectoryUrl,
         [Parameter(ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
         [switch]$DeactivateAccounts,
         [switch]$Force
@@ -61,6 +61,9 @@ function Remove-PAServer {
         # save the current server because we need to switch away temporarily
         $oldServer = Get-PAServer
 
+        # clear any flag left over from a previous item in the pipeline
+        $SwitchBack = $false
+
         # switch servers if necessary
         if ($oldServer -and $server.location -ne $oldServer.location) {
             Set-PAServer -DirectoryUrl $server.location -NoRefresh
@@ -94,46 +97,7 @@ function Remove-PAServer {
         } else {
             # nothing to switch back to, so reload empty config from disk
             Remove-Item (Join-Path (Get-ConfigRoot) 'current-server.txt') -Force
-            Import-PAConfig -Level 'Server'
+            Import-PAConfig -Level 'Server' -NoRefresh
         }
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Remove an ACME server and all associated accounts, orders, and certificates from the local profile.
-
-    .DESCRIPTION
-        This function removes the ACME server from the local profile which also removes any associated accounts, orders and certificates. It will not remove or cleanup copies of certificates that have been exported or installed elsewhere. It will not revoke any certificates that are still valid. It will not deactivate the accounts on the ACME server unless the -DeactivateAccounts switch is specified.
-
-    .PARAMETER DirectoryUrl
-        Either the URL to an ACME server's "directory" endpoint or one of the supported short names. Currently supported short names include LE_PROD (LetsEncrypt Production v2) and LE_STAGE (LetsEncrypt Staging v2).
-
-    .PARAMETER Name
-        The name of the ACME server. The parameter is ignored if DirectoryUrl is specified.
-
-    .PARAMETER DeactivateAccounts
-        If specified, an attempt will be made to deactivate the accounts in this profile before deletion. Clients may wish to do this if the account key is compromised or being decommissioned.
-
-    .PARAMETER Force
-        If specified, interactive confirmation prompts will be skipped.
-
-    .EXAMPLE
-        Remove-PAServer LE_STAGE
-
-        Remove the staging server without deactivating accounts.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Get-PAServer
-
-    .LINK
-        Set-PAServer
-
-    #>
 }

@@ -12,9 +12,9 @@ function Add-DnsTxt {
         [string]$IBServer,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [pscredential]$IBCred,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$IBUsername,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$IBPassword,
         [string]$IBView='default',
         [switch]$IBIgnoreCert,
@@ -23,12 +23,14 @@ function Add-DnsTxt {
     )
 
     # create a pscredential from insecure args if necessary
-    if ('Insecure' -eq $PSCmdlet.ParameterSetName) {
+    if ('DeprecatedInsecure' -eq $PSCmdlet.ParameterSetName) {
         $secpass = ConvertTo-SecureString $IBPassword -AsPlainText -Force
-        $IBCred = New-Object PSCredential ($IBUsername,$secpass)
+        $IBCred = [pscredential]::new($IBUsername,$secpass)
     }
 
-    $recUrl = "https://$IBServer/wapi/v1.0/record:txt?name=$RecordName&text=$TxtValue&view=$IBView"
+    $escapedTxtValue = [uri]::EscapeDataString($TxtValue)
+
+    $recUrl = "https://$IBServer/wapi/v1.0/record:txt?name=$RecordName&text=$escapedTxtValue&view=$IBView"
 
     try {
         # ignore cert validation for the duration of the call
@@ -70,13 +72,13 @@ function Add-DnsTxt {
         The IP or hostname of the Infoblox server.
 
     .PARAMETER IBCred
-        Credentials for Infoblox that have permission to write TXT records to the specified zone. This PSCredential option should only be used from Windows.
+        Credentials for Infoblox that have permission to write TXT records to the specified zone.
 
     .PARAMETER IBUsername
-        The Infoblox username that has permission to write TXT records to the specified zone. This should be used from non-Windows.
+        (DEPRECATED) The Infoblox username that has permission to write TXT records to the specified zone.
 
     .PARAMETER IBPassword
-        The password for the IBUsername parameter. This should be used from non-Windows.
+        (DEPRECATED) The password for the IBUsername parameter.
 
     .PARAMETER IBView
         The name of the DNS View for the specified zone. Defaults to 'default'.
@@ -89,16 +91,10 @@ function Add-DnsTxt {
 
     .EXAMPLE
         $cred = Get-Credential
-        PS C:\>$pluginArgs = @{IBServer='gridmaster.example.com'; IBCred=$cred; IBView='External'; IBIgnoreCert=$true}
-        PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
+        $pluginArgs = @{IBServer='gridmaster.example.com'; IBCred=$cred; IBView='External'; IBIgnoreCert=$true}
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
 
         Adds a TXT record for the specified site/value on Windows.
-
-    .EXAMPLE
-        $pluginArgs = @{IBServer='gridmaster.example.com'; IBUsername='myuser'; IBPassword='xxxxxxxx'; IBView='External'; IBIgnoreCert=$true}
-        PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
-
-        Adds a TXT record for the specified site/value on non-Windows.
     #>
 }
 
@@ -114,9 +110,9 @@ function Remove-DnsTxt {
         [string]$IBServer,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [pscredential]$IBCred,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$IBUsername,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$IBPassword,
         [string]$IBView='default',
         [switch]$IBIgnoreCert,
@@ -125,17 +121,20 @@ function Remove-DnsTxt {
     )
 
     # create a pscredential from insecure args if necessary
-    if ('Insecure' -eq $PSCmdlet.ParameterSetName) {
+    if ('DeprecatedInsecure' -eq $PSCmdlet.ParameterSetName) {
         $secpass = ConvertTo-SecureString $IBPassword -AsPlainText -Force
-        $IBCred = New-Object PSCredential ($IBUsername,$secpass)
+        $IBCred = [pscredential]::new($IBUsername,$secpass)
     }
+
+    $escapedTxtValue = [uri]::EscapeDataString($TxtValue)
+
+    $recUrl = "https://$IBServer/wapi/v1.0/record:txt?name=$RecordName&text=$escapedTxtValue&view=$IBView"
 
     try {
         # ignore cert validation for the duration of the call
         if ($IBIgnoreCert) { Set-IBCertIgnoreOn }
 
         # query the _ref for the txt record object we want to delete
-        $recUrl = "https://$IBServer/wapi/v1.0/record:txt?name=$RecordName&text=$TxtValue&view=$IBView"
         Write-Debug "GET $recUrl"
         $response = Invoke-RestMethod -Uri $recUrl -Method Get -Credential $IBCred -Verbose:$false @script:UseBasic
 
@@ -171,13 +170,13 @@ function Remove-DnsTxt {
         The IP or hostname of the Infoblox server.
 
     .PARAMETER IBCred
-        Credentials for Infoblox that have permission to write TXT records to the specified zone. This PSCredential option should only be used from Windows.
+        Credentials for Infoblox that have permission to write TXT records to the specified zone.
 
     .PARAMETER IBUsername
-        The Infoblox username that has permission to write TXT records to the specified zone. This should be used from non-Windows.
+        (DEPRECATED) The Infoblox username that has permission to write TXT records to the specified zone.
 
     .PARAMETER IBPassword
-        The password for the IBUsername parameter. This should be used from non-Windows.
+        (DEPRECATED) The password for the IBUsername parameter.
 
     .PARAMETER IBView
         The name of the DNS View for the specified zone. Defaults to 'default'.
@@ -190,16 +189,10 @@ function Remove-DnsTxt {
 
     .EXAMPLE
         $cred = Get-Credential
-        PS C:\>$pluginArgs = @{IBServer='gridmaster.example.com'; IBCred=$cred; IBView='External'; IBIgnoreCert=$true}
-        PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
+        $pluginArgs = @{IBServer='gridmaster.example.com'; IBCred=$cred; IBView='External'; IBIgnoreCert=$true}
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
 
         Removes a TXT record for the specified site/value on Windows.
-
-    .EXAMPLE
-        $pluginArgs = @{IBServer='gridmaster.example.com'; IBUsername='myuser'; IBPassword='xxxxxxxx'; IBView='External'; IBIgnoreCert=$true}
-        PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' @pluginArgs
-
-        Removes a TXT record for the specified site/value on non-Windows.
     #>
 }
 

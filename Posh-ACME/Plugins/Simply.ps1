@@ -7,12 +7,13 @@ function Add-DnsTxt {
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
-        [Parameter(Mandatory,Position=2)]
+        [Parameter(Position=2)]
         [string]$SimplyAccount,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$SimplyAPIKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$SimplyAPIKeyInsecure,
+        [string]$SimplyAPIRoot = 'https://api.simply.com/2',
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -20,9 +21,10 @@ function Add-DnsTxt {
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
         $SimplyAPIKeyInsecure = [pscredential]::new('a',$SimplyAPIKey).GetNetworkCredential().Password
     }
-    $apiRoot = "https://api.simply.com/1/$SimplyAccount/$SimplyAPIKeyInsecure/my/products"
 
-    $zoneID,$rec = Get-SimplyTXTRecord $RecordName $TxtValue $apiRoot
+    $authHeader = @{Authorization = "Bearer $SimplyAPIKeyInsecure"}
+
+    $zoneID,$rec = Get-SimplyTXTRecord $RecordName $TxtValue $authHeader $SimplyAPIRoot
 
     if ($rec) {
         Write-Verbose "Record $RecordName already contains $TxtValue. Nothing to do."
@@ -39,14 +41,15 @@ function Add-DnsTxt {
         Write-Verbose "Adding a TXT record for $RecordName with value $TxtValue"
         try {
             $postParams = @{
-                Uri = "$apiRoot/$zoneID/dns/records"
+                Uri = "{0}/my/products/{1}/dns/records/" -f $SimplyAPIRoot,$zoneID
                 Method = 'POST'
+                Headers = $authHeader
                 Body = $body
                 ContentType = 'application/json'
                 ErrorAction = 'Stop'
                 Verbose = $false
             }
-            Write-Debug "POST $(SimplyRedactKey $postParams.Uri)`n$body"
+            Write-Debug "POST $($postParams.Uri)`n$body"
             Invoke-RestMethod @postParams @script:UseBasic | Out-Null
         }
         catch {
@@ -67,15 +70,18 @@ function Add-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
     .PARAMETER SimplyAccount
-        The account name of the account used to connect to Simply API (e.g. S123456)
+        (DEPRECATED) No longer used. The API key alone identifies the account.
     .PARAMETER SimplyAPIKey
-        The API Key associated with the account as a SecureString value. This should only be used on Windows or any OS with PowerShell 6.2+.
+        The API Key associated with the account as a SecureString value.
     .PARAMETER SimplyAPIKeyInsecure
-        The API Key associated with the account as a standard string value.
+        (DEPRECATED) The API Key associated with the account as a standard string value.
+    .PARAMETER SimplyAPIRoot
+        The base URL for the Simply v2 API
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'S123456' 'key-value'
+        $key = Read-Host 'API Key' -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -SimplyAPIKey $key
 
         Adds a TXT record for the specified site with the specified value.
     #>
@@ -88,12 +94,13 @@ function Remove-DnsTxt {
         [string]$RecordName,
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
-        [Parameter(Mandatory,Position=2)]
+        [Parameter(Position=2)]
         [string]$SimplyAccount,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$SimplyAPIKey,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$SimplyAPIKeyInsecure,
+        [string]$SimplyAPIRoot = 'https://api.simply.com/2',
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -101,21 +108,23 @@ function Remove-DnsTxt {
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
         $SimplyAPIKeyInsecure = [pscredential]::new('a',$SimplyAPIKey).GetNetworkCredential().Password
     }
-    $apiRoot = "https://api.simply.com/1/$SimplyAccount/$SimplyAPIKeyInsecure/my/products"
 
-    $zoneID,$rec = Get-SimplyTXTRecord $RecordName $TxtValue $apiRoot
+    $authHeader = @{Authorization = "Bearer $SimplyAPIKeyInsecure"}
+
+    $zoneID,$rec = Get-SimplyTXTRecord $RecordName $TxtValue $authHeader $SimplyAPIRoot
 
     if ($rec) {
 
         Write-Verbose "Removing TXT record for $RecordName with value $TxtValue"
         try {
             $delParams = @{
-                Uri = "$apiRoot/$zoneID/dns/records/$($rec.record_id)"
+                Uri = "{0}/my/products/{1}/dns/records/{2}/" -f $SimplyAPIRoot,$zoneID,$rec.record_id
+                Headers = $authHeader
                 Method = 'DELETE'
                 ErrorAction = 'Stop'
                 Verbose = $false
             }
-            Write-Debug "DELETE $(SimplyRedactKey $delParams.Uri)"
+            Write-Debug "DELETE $($delParams.Uri)"
             Invoke-RestMethod @delParams @script:UseBasic | Out-Null
         }
         catch {
@@ -137,15 +146,18 @@ function Remove-DnsTxt {
     .PARAMETER TxtValue
         The value of the TXT record.
     .PARAMETER SimplyAccount
-        The account name of the account used to connect to Simply API (e.g. S123456)
+        (DEPRECATED) No longer used. The API key alone identifies the account.
     .PARAMETER SimplyAPIKey
-        The API Key associated with the account as a SecureString value. This should only be used on Windows or any OS with PowerShell 6.2+.
+        The API Key associated with the account as a SecureString value.
     .PARAMETER SimplyAPIKeyInsecure
-        The API Key associated with the account as a standard string value.
+        (DEPRECATED) The API Key associated with the account as a standard string value.
+    .PARAMETER SimplyAPIRoot
+        The base URL for the Simply v2 API
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'S123456' 'key-value'
+        $key = Read-Host 'API Key' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -SimplyAPIKey $key
 
         Removes a TXT record from the specified site with the specified value.
     #>
@@ -182,6 +194,8 @@ function Get-SimplyTXTRecord {
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
         [Parameter(Mandatory,Position=2)]
+        [hashtable]$AuthHeader,
+        [Parameter(Mandatory,Position=3)]
         [string]$ApiRoot
     )
 
@@ -198,11 +212,12 @@ function Get-SimplyTXTRecord {
         # query all of the domains on the account
         try {
             $getParams = @{
-                Uri = $ApiRoot
+                Uri = '{0}/my/products/' -f $ApiRoot
+                Headers = $AuthHeader
                 ErrorAction = 'Stop'
                 Verbose = $false
             }
-            Write-Debug "GET $(SimplyRedactKey $getParams.Uri)"
+            Write-Debug "GET $($getParams.Uri)"
             $products = (Invoke-RestMethod @getParams @script:UseBasic).products
         } catch { throw }
 
@@ -212,8 +227,9 @@ function Get-SimplyTXTRecord {
             $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
             Write-Debug "Checking $zoneTest"
 
-            $match = $products | Where-Object { $zoneTest -eq $_.domain.name_idn }
+            $match = $products | Where-Object { $zoneTest -eq $_.domain.name_idn } | Select-Object -First 1
             if ($match) {
+                Write-Debug "Matched object:`n$($match | ConvertTo-Json -Depth 5)"
                 # To query the records, we need the "object" id of the zone which is currently
                 # the non-punycode version of the domain name. But that's not guaranteed to always
                 # be the case. So just treat it like an arbitrary ID value.
@@ -223,7 +239,7 @@ function Get-SimplyTXTRecord {
                 if ($RecordName -eq $match.domain.name_idn) {
                     $recShort = '@'
                 } else {
-                    $recShort = ($RecordName -ireplace [regex]::Escape($match.domain.name_idn), [string]::Empty).TrimEnd('.')
+                    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($match.domain.name_idn.TrimEnd('.')))$",''
                 }
 
                 $script:SimplyRecordZones.$RecordName = $zoneID,$recShort
@@ -235,11 +251,12 @@ function Get-SimplyTXTRecord {
     # query the zone records and check for the one we care about
     try {
         $getParams = @{
-            Uri = "$ApiRoot/$zoneID/dns/records"
+            Uri = '{0}/my/products/{1}/dns/records/' -f $ApiRoot,$zoneID
+            Headers = $AuthHeader
             ErrorAction = 'Stop'
             Verbose = $false
         }
-        Write-Debug "GET $(SimplyRedactKey $getParams.Uri)"
+        Write-Debug "GET $($getParams.Uri)"
         $response = Invoke-RestMethod @getParams @script:UseBasic
     }
     catch {
@@ -263,21 +280,4 @@ function Get-SimplyTXTRecord {
         throw "Unexpected response from Simply: $($response.message)."
     }
 
-}
-
-function SimplyRedactKey {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory,Position=0)]
-        [string]$Uri
-    )
-
-    # Simply's API auth puts the API secret right in the URL which makes logging what we're
-    # doing unintentionally expose that secret in the logs. We're going to try and redact
-    # the value before we log it.
-    # https://api.simply.com/1/S012345/ABCDEFGHIJKLMNOP/my/products"
-    #                                  [  5th index   ]
-    $pieces = $Uri.Split('/')
-    $pieces[5] = 'XXXXXXXX'
-    return ($pieces -join '/')
 }

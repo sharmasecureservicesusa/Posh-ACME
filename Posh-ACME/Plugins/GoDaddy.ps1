@@ -1,7 +1,7 @@
 function Get-CurrentPluginType { 'dns-01' }
 
 function Add-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory, Position = 0)]
         [string]$RecordName,
@@ -9,30 +9,60 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory, Position = 2)]
         [string]$GDKey,
-        [Parameter(Mandatory, Position = 3)]
+        [Parameter(ParameterSetName='Secure', Mandatory, Position = 3)]
+        [securestring]$GDSecretSecure,
+        [Parameter(ParameterSetName='DeprecatedInsecure', Mandatory, Position = 3)]
         [string]$GDSecret,
+        [Parameter(Position = 4)]
+        [string]$GDCustomerId,
         [Parameter(Mandatory = $false)]
         [switch]$GDUseOTE,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
+    # GoDaddy has a consumer facing v1 API that doesn't require a customer ID and a newer v2 API that does.
+    # The v1 API doesn't appear to be deprecated, so we'll default to that if a customer ID isn't provided.
+    # The v2 API has the same endpoints for managing records and we'll use that if a customer ID is provided.
     $apiRoot = "https://api.godaddy.com/v1/domains"
-    if ($GDUseOTE) {
+    if (-not $GDCustomerId -and $GDUseOTE) {
         $apiRoot = "https://api.ote-godaddy.com/v1/domains"
     }
+    elseif ($GDCustomerId -and -not $GDUseOTE) {
+        $apiRoot = "https://api.godaddy.com/v2/customers/$GDCustomerId/domains"
+    }
+    elseif ($GDCustomerId -and $GDUseOTE) {
+        $apiRoot = "https://api.ote-godaddy.com/v2/customers/$GDCustomerId/domains"
+    }
 
-    $headers = @{Authorization = "sso-key $($GDKey):$($GDSecret)"}
+    # grab the plain text secret if necessary
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+        $GDSecret = [pscredential]::new('a',$GDSecretSecure).GetNetworkCredential().Password
+    }
 
-    if (-not ($zone = Find-GDZone $RecordName $headers $apiRoot)) {
+    # build the common parameters for all API calls
+    $commonParams = @{
+        Headers = @{
+            Authorization = "sso-key $($GDKey):$($GDSecret)"
+        }
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    } + $script:UseBasic
+
+    if (-not ($zone = Find-GDZone $RecordName $commonParams $apiRoot)) {
         throw "Unable to find matching zone for $RecordName."
     }
-    $recShort = ($RecordName -ireplace [regex]::Escape($zone), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.TrimEnd('.')))$",''
+    if ($recShort -eq '') { $recShort = '@' }
 
     # Get a list of existing TXT records for this record name
     try {
-        $recs = Invoke-RestMethod "$apiRoot/$zone/records/TXT/$recShort" `
-            -Headers $headers @script:UseBasic -EA Stop
+        $queryParams = @{
+            Uri = "$apiRoot/$zone/records/TXT/$recShort"
+        } + $commonParams
+        Write-Debug "GET $($queryParams.Uri)"
+        $recs = Invoke-RestMethod @queryParams
     } catch { throw }
 
     if (-not $recs -or $TxtValue -notin $recs.data) {
@@ -46,7 +76,7 @@ function Add-DnsTxt {
 
         if (!$recs -or $recs.Count -eq 0) {
             # Build the new record set from scratch
-            $bodyJson = "[{`"data`":`"$TxtValue`",`"ttl`":600}]"
+            $bodyJson = ConvertTo-Json @(@{data=$TxtValue;ttl=600}) -Compress
         } else {
             # add the new record and build the body
             $recsNew = $recs + ([pscustomobject]@{data=$TxtValue;ttl=600})
@@ -54,10 +84,15 @@ function Add-DnsTxt {
         }
 
         try {
-            Write-Debug "Sending $bodyJson"
-            Invoke-RestMethod "$apiRoot/$zone/records/TXT/$recShort" `
-                -Method Put -Headers $headers -Body $bodyJson `
-                -ContentType 'application/json' @script:UseBasic -EA Stop | Out-Null
+            Write-Verbose "Adding a new TXT record for $recShort with value $TxtValue"
+            $queryParams = @{
+                Uri = "$apiRoot/$zone/records/TXT/$recShort"
+                Method = 'Put'
+                Body = $bodyJson
+                ContentType = 'application/json'
+            } + $commonParams
+            Write-Debug "PUT $($queryParams.Uri)`n$bodyJson"
+            Invoke-RestMethod @queryParams | Out-Null
         } catch { throw }
 
     } else {
@@ -81,8 +116,14 @@ function Add-DnsTxt {
     .PARAMETER GDKey
         The GoDaddy API Key.
 
-    .PARAMETER GDSecret
+    .PARAMETER GDSecretSecure
         The GoDaddy API Secret.
+
+    .PARAMETER GDSecret
+        (DEPRECATED) The GoDaddy API Secret.
+
+    .PARAMETER GDCustomerId
+        The GoDaddy Customer ID. This is only required for the v2 API which is used for some reseller accounts. If not specified, the plugin will attempt to use the v1 API which doesn't require a customer ID.
 
     .PARAMETER GDUseOTE
         If specified, use the GoDaddy OTE test environment rather than the production environment.
@@ -91,14 +132,15 @@ function Add-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key' 'secret'
+        $secret = Read-Host 'API Secret' -AsSecureString
+        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key' $secret
 
         Adds a TXT record for the specified site with the specified value.
     #>
 }
 
 function Remove-DnsTxt {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Secure')]
     param(
         [Parameter(Mandatory, Position = 0)]
         [string]$RecordName,
@@ -106,57 +148,95 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory, Position = 2)]
         [string]$GDKey,
-        [Parameter(Mandatory, Position = 3)]
+        [Parameter(ParameterSetName='Secure', Mandatory, Position = 3)]
+        [securestring]$GDSecretSecure,
+        [Parameter(ParameterSetName='DeprecatedInsecure', Mandatory, Position = 3)]
         [string]$GDSecret,
+        [Parameter(Position = 4)]
+        [string]$GDCustomerId,
         [Parameter(Mandatory = $false)]
         [switch]$GDUseOTE,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
 
+    # GoDaddy has a consumer facing v1 API that doesn't require a customer ID and a newer v2 API that does.
+    # The v1 API doesn't appear to be deprecated, so we'll default to that if a customer ID isn't provided.
+    # The v2 API has the same endpoints for managing records and we'll use that if a customer ID is provided.
     $apiRoot = "https://api.godaddy.com/v1/domains"
-    if ($GDUseOTE) {
+    if (-not $GDCustomerId -and $GDUseOTE) {
         $apiRoot = "https://api.ote-godaddy.com/v1/domains"
     }
+    elseif ($GDCustomerId -and -not $GDUseOTE) {
+        $apiRoot = "https://api.godaddy.com/v2/customers/$GDCustomerId/domains"
+    }
+    elseif ($GDCustomerId -and $GDUseOTE) {
+        $apiRoot = "https://api.ote-godaddy.com/v2/customers/$GDCustomerId/domains"
+    }
 
-    $headers = @{Authorization = "sso-key $($GDKey):$($GDSecret)"}
+    # grab the plain text secret if necessary
+    if ('Secure' -eq $PSCmdlet.ParameterSetName) {
+        $GDSecret = [pscredential]::new('a',$GDSecretSecure).GetNetworkCredential().Password
+    }
 
-    if (-not ($zone = Find-GDZone $RecordName $headers $apiRoot)) {
+    # build the common parameters for all API calls
+    $commonParams = @{
+        Headers = @{
+            Authorization = "sso-key $($GDKey):$($GDSecret)"
+        }
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    } + $script:UseBasic
+
+    if (-not ($zone = Find-GDZone $RecordName $commonParams $apiRoot)) {
         throw "Unable to find matching zone for $RecordName."
     }
-    $recShort = ($RecordName -ireplace [regex]::Escape($zone), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.TrimEnd('.')))$",''
+    if ($recShort -eq '') { $recShort = '@' }
 
     # Get a list of existing TXT records for this record name
     try {
-        $recs = Invoke-RestMethod "$apiRoot/$zone/records/TXT/$recShort" `
-            -Headers $headers @script:UseBasic -EA Stop
+        $queryParams = @{
+            Uri = "$apiRoot/$zone/records/TXT/$recShort"
+        } + $commonParams
+        Write-Debug "GET $($queryParams.Uri)"
+        $recs = Invoke-RestMethod @queryParams
     } catch { throw }
 
     if (-not $recs -or $TxtValue -notin $recs.data) {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
     } else {
-        # For some odd reason, the GoDaddy API doesn't have a method to delete a
-        # particular record. The closest we can get is re-setting the set of records that
-        # match a particular Type and Name. So we need to remove the record from our
-        # set of results (which it may be the only one) and then send whatever's left.
 
         if ($recs.Count -le 1) {
-            # It's the last one, but there's no way to remove it without re-writing the
-            # entire contents of the zone. So just clear the value from the record instead.
-            $bodyJson = '[{"data":"","ttl":600}]'
+            # It's the last one, so delete the whole record.
+            try {
+                Write-Verbose "Removing a TXT record for $recShort"
+                $queryParams = @{
+                    Uri = "$apiRoot/$zone/records/TXT/$recShort"
+                    Method = 'Delete'
+                } + $commonParams
+                Write-Debug "DELETE $($queryParams.Uri)"
+                Invoke-RestMethod @queryParams | Out-Null
+            } catch { throw }
+
         } else {
             # filter the record we want to delete and build the body
             $recsNew = $recs | Where-Object { $_.data -ne $TxtValue }
             $bodyJson = ConvertTo-Json @($recsNew) -Compress
+
+            try {
+                Write-Verbose "Removing a TXT record for $recShort with value $TxtValue"
+                $queryParams = @{
+                    Uri = "$apiRoot/$zone/records/TXT/$recShort"
+                    Method = 'Put'
+                    Body = $bodyJson
+                    ContentType = 'application/json'
+                } + $commonParams
+                Write-Debug "PUT $($queryParams.Uri)`n$bodyJson"
+                Invoke-RestMethod @queryParams | Out-Null
+            } catch { throw }
         }
-
-        try {
-            Write-Debug "Sending $bodyJson"
-            Invoke-RestMethod "$apiRoot/$zone/records/TXT/$recShort" `
-                -Method Put -Headers $headers -Body $bodyJson `
-                -ContentType 'application/json' @script:UseBasic -EA Stop | Out-Null
-        } catch { throw }
-
     }
 
 
@@ -176,8 +256,14 @@ function Remove-DnsTxt {
     .PARAMETER GDKey
         The GoDaddy API Key.
 
-    .PARAMETER GDSecret
+    .PARAMETER GDSecretSecure
         The GoDaddy API Secret.
+
+    .PARAMETER GDSecret
+        (DEPRECATED) The GoDaddy API Secret.
+
+    .PARAMETER GDCustomerId
+        The GoDaddy Customer ID. This is only required for the v2 API which is used for some reseller accounts. If not specified, the plugin will attempt to use the v1 API which doesn't require a customer ID.
 
     .PARAMETER GDUseOTE
         If specified, use the GoDaddy OTE test environment rather than the production environment.
@@ -186,7 +272,8 @@ function Remove-DnsTxt {
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
 
     .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key' 'secret'
+        $secret = Read-Host 'API Secret' -AsSecureString
+        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'key' $secret
 
         Removes a TXT record for the specified site with the specified value.
     #>
@@ -216,6 +303,8 @@ function Save-DnsTxt {
 
 # API Docs:
 # https://developer.godaddy.com/doc/endpoint/domains
+# Alternate URL for v2-only Brandsight docs
+# https://developer.brandsight.com/#tag/DNS-Management
 
 function Find-GDZone {
     [CmdletBinding()]
@@ -223,7 +312,7 @@ function Find-GDZone {
         [Parameter(Mandatory, Position = 0)]
         [string]$RecordName,
         [Parameter(Mandatory, Position = 1)]
-        [hashtable]$AuthHeader,
+        [hashtable]$CommonParams,
         [Parameter(Mandatory, Position = 2)]
         [string]$ApiRoot
     )
@@ -237,36 +326,37 @@ function Find-GDZone {
         return $script:GDRecordZones.$RecordName
     }
 
-    # We need to find the closest/deepest
-    # sub-zone that would hold the record rather than just adding it to the apex. So for something
-    # like _acme-challenge.site1.sub1.sub2.example.com, we'd look for zone matches in the following
-    # order:
-    # - site1.sub1.sub2.example.com
-    # - sub1.sub2.example.com
-    # - sub2.example.com
-    # - example.com
+    # We need to find the closest/deepest sub-zone that would hold
+    # the record rather than just adding it to the apex.
     $pieces = $RecordName.Split('.')
     for ($i=0; $i -lt ($pieces.Count-1); $i++) {
         $zoneTest = $pieces[$i..($pieces.Count-1)] -join '.'
         Write-Debug "Checking $zoneTest"
 
+        # Even though GoDaddy doesn't officially support sub-zone DNS hosting, it's possible
+        # to add a "domain" that is technically a sub-zone of an actual domain registered
+        # elsewhere and just delegate to GoDaddy's nameservers. The web UI and API won't list
+        # it as a domain in the normal domain list. But you can modify its records if you know
+        # the zone name. We're going to search for the zone name by querying for its NS records.
+
         try {
-            $domain = Invoke-RestMethod "$ApiRoot/$zoneTest" -Headers $AuthHeader @script:UseBasic -EA Stop
+            $queryParams = @{
+                Uri = "$ApiRoot/$zoneTest/records/NS"
+            } + $CommonParams
+            Write-Debug "GET $($queryParams.Uri)"
+            # no error means we found the zone
+            Invoke-RestMethod @queryParams | Out-Null
         } catch {
-            # re-throw anything except a 404 because it just means the zone doesn't exist
-            if (404 -ne $_.Exception.Response.StatusCode.value__) {
+            # The NS check may throw either a 404 (Not Found) or a 422 (Unprocessable Entity) when
+            # the zone is not found. Ignore those and re-throw anything else
+            if ($_.Exception.Response.StatusCode -notin 404,422) {
                 throw
             }
             continue
         }
 
-        if ($domain.status -in 'ACTIVE','PENDING_DNS_ACTIVE') {
-            $zoneName = $domain.domain
-            $script:GDRecordZones.$RecordName = $zoneName
-            return $zoneName
-        } else {
-            Write-Debug "Found $zoneTest, but status was $($domain.status)"
-        }
+        $script:GDRecordZones.$RecordName = $zoneTest
+        return $zoneTest
     }
 
     return $null

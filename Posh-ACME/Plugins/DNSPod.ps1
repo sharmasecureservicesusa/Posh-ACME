@@ -8,14 +8,14 @@ function Add-DnsTxt {
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory)]
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$DNSPodKeyId,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [securestring]$DNSPodKeyToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$DNSPodKeyTokenInsecure,
         [Parameter(ParameterSetName='Secure')]
-        [Parameter(ParameterSetName='Insecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
         [string]$DNSPodApiRoot='https://api.dnspod.com',
         [Parameter(ParameterSetName='Obsolete_DO_NOT_USE',Mandatory)]
         [pscredential]$DNSPodCredential,
@@ -51,7 +51,7 @@ function Add-DnsTxt {
         try {
             Write-Verbose "Adding $RecordName with value $TxtValue"
 
-            $recShort = ($RecordName -ireplace [regex]::Escape($zone.name), [string]::Empty).TrimEnd('.')
+            $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.name.TrimEnd('.')))$",''
             $addQuery = @{
                 Uri = "$DNSPodApiRoot/Record.Create"
                 Method = 'POST'
@@ -87,10 +87,10 @@ function Add-DnsTxt {
         The API Key ID value.
 
     .PARAMETER DNSPodKeyToken
-        The API Key Token value as a SecureString value. This should only be used on Windows or any OS with PowerShell 6.2+.
+        The API Key Token value as a SecureString value.
 
     .PARAMETER DNSPodKeyTokenInsecure
-        The API Key Token value as a standard String value.
+        (DEPRECATED) The API Key Token value as a standard String value.
 
     .PARAMETER DNSPodApiRoot
         The root URL for the DNSPod API you are using. Default to "https://api.dnspod.com" but may also be set to "https://dnsapi.cn".
@@ -111,11 +111,6 @@ function Add-DnsTxt {
         Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -DNSPodKeyId '1' -DnsPodKeyToken (Read-Host -AsSecureString)
 
         Adds a TXT record for the specified site with the specified value using a secure token value.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' -DNSPodKeyId '1' -DnsPodKeyTokenInsecure 'token-value'
-
-        Adds a TXT record for the specified site with the specified value using plain text token.
     #>
 }
 
@@ -127,14 +122,14 @@ function Remove-DnsTxt {
         [Parameter(Mandatory,Position=1)]
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory)]
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$DNSPodKeyId,
         [Parameter(ParameterSetName='Secure',Mandatory)]
         [securestring]$DNSPodKeyToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory)]
         [string]$DNSPodKeyTokenInsecure,
         [Parameter(ParameterSetName='Secure')]
-        [Parameter(ParameterSetName='Insecure')]
+        [Parameter(ParameterSetName='DeprecatedInsecure')]
         [string]$DNSPodApiRoot='https://api.dnspod.com',
         [Parameter(ParameterSetName='Obsolete_DO_NOT_USE',Mandatory)]
         [pscredential]$DNSPodCredential,
@@ -203,10 +198,10 @@ function Remove-DnsTxt {
         The API Key ID value.
 
     .PARAMETER DNSPodKeyToken
-        The API Key Token value as a SecureString value. This should only be used on Windows or any OS with PowerShell 6.2+.
+        The API Key Token value as a SecureString value.
 
     .PARAMETER DNSPodKeyTokenInsecure
-        The API Key Token value as a standard String value.
+        (DEPRECATED) The API Key Token value as a standard String value.
 
     .PARAMETER DNSPodApiRoot
         The root URL for the DNSPod API you are using. Default to "https://api.dnspod.com" but may also be set to "https://dnsapi.cn".
@@ -227,11 +222,6 @@ function Remove-DnsTxt {
         Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -DNSPodKeyId '1' -DnsPodKeyToken (Read-Host -AsSecureString)
 
         Removes a TXT record for the specified site with the specified value using a secure token value.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' -DNSPodKeyId '1' -DnsPodKeyTokenInsecure 'token-value'
-
-        Removes a TXT record for the specified site with the specified value using plain text token.
     #>
 }
 
@@ -318,7 +308,7 @@ function Get-DNSPodTxtRecord {
     try {
 
         # separate the portion of the name that doesn't contain the zone name
-        $recShort = ($RecordName -ireplace [regex]::Escape($zone.name), [string]::Empty).TrimEnd('.')
+        $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zone.name.TrimEnd('.')))$",''
 
         # get record
         $recQuery = @{

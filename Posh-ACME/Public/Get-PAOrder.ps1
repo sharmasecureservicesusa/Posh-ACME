@@ -5,7 +5,7 @@ function Get-PAOrder {
         [Parameter(ParameterSetName='Specific',Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
         [string]$MainDomain,
         [Parameter(ParameterSetName='Specific',ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [string]$Name,
         [Parameter(ParameterSetName='List',Mandatory)]
         [switch]$List,
@@ -13,11 +13,13 @@ function Get-PAOrder {
     )
 
     Begin {
-        # Make sure we have an account configured
-        if (-not ($acct = Get-PAAccount)) {
-            try { throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first." }
-            catch { $PSCmdlet.ThrowTerminatingError($_) }
+        try {
+            # Make sure we have an account configured
+            if (-not ($acct = Get-PAAccount)) {
+                throw "No ACME account configured. Run Set-PAAccount or New-PAAccount first."
+            }
         }
+        catch { $PSCmdlet.ThrowTerminatingError($_) }
     }
 
     Process {
@@ -38,10 +40,21 @@ function Get-PAOrder {
                 # parse the json
                 $order = $_ | Get-Content -Raw | ConvertFrom-Json
 
+                # Normalize identifiers to the same hashtable shape used by New-PAOrder.
+                $order.identifiers = @(
+                    foreach ($identifier in $order.identifiers) {
+                        @{
+                            type = $identifier.type
+                            value = $identifier.value
+                        }
+                    }
+                )
+
                 # fix any dates that may have been parsed by PSCore's JSON serializer
                 $order.expires     = Repair-ISODate $order.expires
                 $order.CertExpires = Repair-ISODate $order.CertExpires
                 $order.RenewAfter  = Repair-ISODate $order.RenewAfter
+                $order | Add-Member 'ARIRetryAfter' (Repair-ISODate $order.ARIRetryAfter) -Force
 
                 # rename pre-4.x DnsPlugin parameter to Plugin
                 if ('DnsPlugin' -in $order.PSObject.Properties.Name) {
@@ -105,63 +118,4 @@ function Get-PAOrder {
 
         }
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Get ACME order details.
-
-    .DESCRIPTION
-        Returns details such as Domains, key length, expiration, and status for one or more ACME orders previously created.
-
-    .PARAMETER MainDomain
-        The primary domain associated with the order. This is the domain that goes in the certificate's subject.
-
-    .PARAMETER Name
-        The name of the ACME order. This can be useful to distinguish between two orders that have the same MainDomain.
-
-    .PARAMETER List
-        If specified, the details for all orders will be returned.
-
-    .PARAMETER Refresh
-        If specified, any order details returned will be freshly queried from the ACME server. Otherwise, cached details will be returned.
-
-    .EXAMPLE
-        Get-PAOrder
-
-        Get cached ACME order details for the currently selected order.
-
-    .EXAMPLE
-        Get-PAOrder site.example.com
-
-        Get cached ACME order details for the specified domain.
-
-    .EXAMPLE
-        Get-PAOrder -List
-
-        Get all cached ACME order details.
-
-    .EXAMPLE
-        Get-PAOrder -Refresh
-
-        Get fresh ACME order details for the currently selected order.
-
-    .EXAMPLE
-        Get-PAOrder -List -Refresh
-
-        Get fresh ACME order details for all orders.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Set-PAOrder
-
-    .LINK
-        New-PAOrder
-
-    #>
 }

@@ -11,30 +11,40 @@ function Add-DnsTxt {
         [Parameter(Mandatory,Position=2)]
         [string]$AZSubscriptionId,
         [Parameter(ParameterSetName='Credential',Mandatory)]
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZTenantId,
         [Parameter(ParameterSetName='Credential',Mandatory)]
         [pscredential]$AZAppCred,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZAppUsername,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [string]$AZAppPasswordInsecure,
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
         [string]$AZCertThumbprint,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZCertPfx,
         [Parameter(ParameterSetName='CertFile',Mandatory)]
+        [securestring]$AZPfxPassSecure,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [string]$AZPfxPass,
         [Parameter(ParameterSetName='Token',Mandatory)]
         [string]$AZAccessToken,
+        [Parameter(ParameterSetName='TokenSecure',Mandatory)]
+        [securestring]$AZAccessTokenSecure,
         [Parameter(ParameterSetName='IMDS',Mandatory)]
         [switch]$AZUseIMDS,
+        [Parameter(ParameterSetName='IMDS')]
+        [string]$AZArcAgentAPIVersion = '2021-02-01',
         [ValidateSet('AzureCloud', 'AzureUSGovernment', 'AzureGermanCloud', 'AzureChinaCloud')]
         [string]$AZEnvironment = 'AzureCloud',
+        [switch]$AZPrivateDns,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -45,6 +55,9 @@ function Add-DnsTxt {
     if (!($zoneID = Get-AZZoneId $RecordName $AZSubscriptionId)) {
         throw "Unable to find Azure hosted zone for $RecordName"
     }
+
+    # Normalize the TxtValue to strip surrounding quotes
+    $TxtValue = $TxtValue.Trim('"')
 
     # check for an existing record
     $rec = Get-AZTxtRecord $RecordName $zoneID
@@ -62,15 +75,36 @@ function Add-DnsTxt {
         $txtVals = @(@{value=@($TxtValue)})
     }
 
-    # build the record update json
-    $recBody = @{properties=@{TTL=10;TXTRecords=$txtVals}} | ConvertTo-Json -Compress -Depth 5
+    # The public and private DNS APIs are almost identical in structure, but the field name
+    # capitalizations differ slightly and the API versions we're using appear to be case-sensitive
+    if ($AZPrivateDns) {
+        $ttlField = 'ttl'
+        $txtField = 'txtRecords'
+    } else {
+        $ttlField = 'TTL'
+        $txtField = 'TXTRecords'
+    }
 
+    # build the record update query
     Write-Verbose "Sending updated $($rec.name)"
-    Write-Debug $recBody
+    $queryParams = @{
+        Uri = '{0}{1}?api-version={2}' -f $script:AZEnvironment.ResourceManagerUrl, $rec.id, $script:AZEnvironment.ApiVersion
+        Method = 'PUT'
+        Body = @{
+            properties = @{
+                $ttlField=10
+                $txtField=$txtVals
+            }
+        } | ConvertTo-Json -Compress -Depth 5
+        Headers = $script:AZToken.AuthHeader
+        ContentType = 'application/json'
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    }
+    Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body)"
     try {
-        $response = Invoke-RestMethod "$($script:AZEnvironment.ResourceManagerUrl)$($rec.id)?api-version=2018-03-01-preview" `
-            -Method Put -Body $recBody -Headers $script:AZToken.AuthHeader `
-            -ContentType 'application/json' @script:UseBasic
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
 
@@ -101,25 +135,37 @@ function Add-DnsTxt {
         The username for an Azure AD user or service principal that has permissions to write TXT records in the specified zone. The username for a service principal is the Application ID of its associated App Registration which can be found on its properties page.
 
     .PARAMETER AZAppPasswordInsecure
-        The password for the principal specified by AZAppUsername.
+        (DEPRECATED) The password for the principal specified by AZAppUsername.
 
     .PARAMETER AZCertThumbprint
-        The thumbprint for a service principal's authentication certificate. This parameter should only be used from Windows. On non-Windows, please use AZCertPfx and AZPfxPass parameters instead.
+        The thumbprint for a service principal's authentication certificate. This parameter should only be used from Windows. On non-Windows, please use AZCertPfx and AZPfxPassSecure parameters instead.
 
     .PARAMETER AZCertPfx
         The path to a service principal's PFX certificate file used for authentication.
 
-    .PARAMETER AZPfxPass
+    .PARAMETER AZPfxPassSecure
         The export password for the PFX file specified by AZCertPfx.
 
+    .PARAMETER AZPfxPass
+        (DEPRECATED) The export password for the PFX file specified by AZCertPfx.
+
     .PARAMETER AZAccessToken
-        An existing Azure access token (JWT) to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
+        An existing Azure access token (JWT) string to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
+
+    .PARAMETER AZAccessTokenSecure
+        An existing Azure access token (JWT) SecureString to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
 
     .PARAMETER AZUseIMDS
         If specified, the module will attempt to authenticate using the Azure Instance Metadata Service (IMDS). This will only work if the system is running within Azure and has been assigned a Managed Service Identity (MSI).
 
+    .PARAMETER AZArcAgentAPIVersion
+        Allows overriding the `api-version` field used to reach the IMDS endpoint. Defaults to "2021-02-01". This may be necessary for legacy agents that only work with an older version.
+
     .PARAMETER AZEnvironment
         The Azure cloud environment to use. Defaults to AzureCloud.
+
+    .PARAMETER AZPrivateDns
+        If specified, the plugin will target Azure Private DNS zones instead of public DNS zones.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -163,30 +209,40 @@ function Remove-DnsTxt {
         [Parameter(Mandatory,Position=2)]
         [string]$AZSubscriptionId,
         [Parameter(ParameterSetName='Credential',Mandatory)]
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZTenantId,
         [Parameter(ParameterSetName='Credential',Mandatory)]
         [pscredential]$AZAppCred,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZAppUsername,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [string]$AZAppPasswordInsecure,
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
         [string]$AZCertThumbprint,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZCertPfx,
         [Parameter(ParameterSetName='CertFile',Mandatory)]
+        [securestring]$AZPfxPassSecure,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [string]$AZPfxPass,
         [Parameter(ParameterSetName='Token',Mandatory)]
         [string]$AZAccessToken,
+        [Parameter(ParameterSetName='TokenSecure',Mandatory)]
+        [securestring]$AZAccessTokenSecure,
         [Parameter(ParameterSetName='IMDS',Mandatory)]
         [switch]$AZUseIMDS,
+        [Parameter(ParameterSetName='IMDS')]
+        [string]$AZArcAgentAPIVersion = '2021-02-01',
         [ValidateSet('AzureCloud', 'AzureUSGovernment', 'AzureGermanCloud', 'AzureChinaCloud')]
         [string]$AZEnvironment = 'AzureCloud',
+        [switch]$AZPrivateDns,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -197,6 +253,9 @@ function Remove-DnsTxt {
     if (!($zoneID = Get-AZZoneId $RecordName $AZSubscriptionId)) {
         throw "Unable to find Azure hosted zone for $RecordName"
     }
+
+    # Normalize the TxtValue to strip surrounding quotes
+    $TxtValue = $TxtValue.Trim('"')
 
     # check for an existing record
     $rec = Get-AZTxtRecord $RecordName $zoneID
@@ -216,25 +275,56 @@ function Remove-DnsTxt {
     }
     $txtVals = @($txtVals | Where-Object { $_.value -ne $TxtValue })
 
+    $uri = '{0}{1}?api-version={2}' -f $script:AZEnvironment.ResourceManagerUrl, $rec.id, $script:AZEnvironment.ApiVersion
+
     # delete the record if there are no values left
     if ($txtVals.Count -eq 0) {
         Write-Verbose "Deleting $($rec.name). No values left."
+        $queryParams = @{
+            Uri = $uri
+            Method = 'DELETE'
+            Headers = $script:AZToken.AuthHeader
+            ErrorAction = 'Stop'
+            Verbose = $false
+            Debug = $false
+        }
+        Write-Debug "$($queryParams.Method) $($queryParams.Uri)"
         try {
-            Invoke-RestMethod "$($script:AZEnvironment.ResourceManagerUrl)$($rec.id)?api-version=2018-03-01-preview" `
-                -Method Delete -Headers $script:AZToken.AuthHeader @script:UseBasic | Out-Null
+            Invoke-RestMethod @queryParams @script:UseBasic | Out-Null
             return
         } catch { throw }
     }
 
-    # build the record update json
-    $recBody = @{properties=@{TTL=10;TXTRecords=$txtVals}} | ConvertTo-Json -Compress -Depth 5
+    # The public and private DNS APIs are almost identical in structure, but the field name
+    # capitalizations differ slightly and the API versions we're using appear to be case-sensitive
+    if ($AZPrivateDns) {
+        $ttlField = 'ttl'
+        $txtField = 'txtRecords'
+    } else {
+        $ttlField = 'TTL'
+        $txtField = 'TXTRecords'
+    }
 
+    # build the record update query
     Write-Verbose "Sending updated $($rec.name)"
-    Write-Debug $recBody
+    $queryParams = @{
+        Uri = $uri
+        Method = 'PUT'
+        Body = @{
+            properties = @{
+                $ttlField=10
+                $txtField=$txtVals
+            }
+        } | ConvertTo-Json -Compress -Depth 5
+        Headers = $script:AZToken.AuthHeader
+        ContentType = 'application/json'
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    }
+    Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body)"
     try {
-        $response = Invoke-RestMethod "$($script:AZEnvironment.ResourceManagerUrl)$($rec.id)?api-version=2018-03-01-preview" `
-            -Method Put -Body $recBody -Headers $script:AZToken.AuthHeader `
-            -ContentType 'application/json' @script:UseBasic
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
 
@@ -264,25 +354,37 @@ function Remove-DnsTxt {
         The username for an Azure AD user or service principal that has permissions to write TXT records in the specified zone. The username for a service principal is the Application ID of its associated App Registration which can be found on its properties page.
 
     .PARAMETER AZAppPasswordInsecure
-        The password for the principal specified by AZAppUsername.
+        (DEPRECATED) The password for the principal specified by AZAppUsername.
 
     .PARAMETER AZCertThumbprint
-        The thumbprint for a service principal's authentication certificate. This parameter should only be used from Windows. On non-Windows, please use AZCertPfx and AZPfxPass parameters instead.
+        The thumbprint for a service principal's authentication certificate. This parameter should only be used from Windows. On non-Windows, please use AZCertPfx and AZPfxPassSecure parameters instead.
 
     .PARAMETER AZCertPfx
         The path to a service principal's PFX certificate file used for authentication.
 
-    .PARAMETER AZPfxPass
+    .PARAMETER AZPfxPassSecure
         The export password for the PFX file specified by AZCertPfx.
 
+    .PARAMETER AZPfxPass
+        (DEPRECATED) The export password for the PFX file specified by AZCertPfx.
+
     .PARAMETER AZAccessToken
-        An existing Azure access token (JWT) to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
+        An existing Azure access token (JWT) string to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
+
+    .PARAMETER AZAccessTokenSecure
+        An existing Azure access token (JWT) SecureString to use for authorization when modifying TXT records. This is useful only for short lived instances or when the Azure authentication logic lives outside the module because access tokens are only valid for 1 hour.
 
     .PARAMETER AZUseIMDS
         If specified, the module will attempt to authenticate using the Azure Instance Metadata Service (IMDS). This will only work if the system is running within Azure and has been assigned a Managed Service Identity (MSI).
 
+    .PARAMETER AZArcAgentAPIVersion
+        Allows overriding the `api-version` field used to reach the IMDS endpoint. Defaults to "2021-02-01". This may be necessary for legacy agents that only work with an older version.
+
     .PARAMETER AZEnvironment
         The Azure cloud environment to use. Defaults to AzureCloud.
+
+    .PARAMETER AZPrivateDns
+        If specified, the plugin will target Azure Private DNS zones instead of public DNS zones.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -347,28 +449,30 @@ function ConvertFrom-AccessToken {
     # Anatomy of an access token
     # https://docs.microsoft.com/en-us/azure/active-directory/develop/active-directory-token-and-claims
 
+    # In this function we're extracting the tenant ID and expiration value from
+    # the claims in the payload and returning an object that includes them along
+    # with the original token value.
+
     # grab the payload section of the JWT
     $null,$payload,$null = $AZAccessToken.Split('.')
 
     # decode the claims
     $claims = $payload | ConvertFrom-Base64Url | ConvertFrom-Json -EA Stop
 
-    # make sure the audience claim is correct
-    if (-not $claims.aud -or $claims.aud -ne "$($script:AZEnvironment.ManagementUrl)/") {
-        throw "The provided access token has missing or incorrect audience claim. Expected: $($script:AZEnvironment.ManagementUrl)/"
-    }
-
     # make sure the token hasn't expired
     $expires = [DateTimeOffset]::FromUnixTimeSeconds($claims.exp)
+    Write-Debug "Found exp '$($claims.exp)' in decoded access token"
     if ((Get-DateTimeOffsetNow) -gt $expires) {
-        throw "The provided access token has expired as of $($expires.ToString('u'))"
+        throw "The provided access token expired since $($expires.ToString('u'))"
     }
 
     # return an object that contains the 'expires_on' property along with the token
     # which is what we care about from the other normal logon methods
+    Write-Debug "Found tid '$($claims.tid)' in decoded access token"
     return [pscustomobject]@{
         expires_on = $claims.exp
         access_token = $AZAccessToken
+        tenant = $claims.tid
     }
 }
 
@@ -377,67 +481,98 @@ function Connect-AZTenant {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword','')]
     param(
         [Parameter(ParameterSetName='Credential',Mandatory)]
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZTenantId,
         [Parameter(ParameterSetName='Credential',Mandatory)]
         [pscredential]$AZAppCred,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZAppUsername,
-        [Parameter(ParameterSetName='CredentialInsecure',Mandatory)]
+        [Parameter(ParameterSetName='DeprecatedCredentialInsecure',Mandatory)]
         [string]$AZAppPasswordInsecure,
         [Parameter(ParameterSetName='CertThumbprint',Mandatory)]
         [string]$AZCertThumbprint,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [Parameter(ParameterSetName='CertFile',Mandatory)]
         [string]$AZCertPfx,
         [Parameter(ParameterSetName='CertFile',Mandatory)]
+        [securestring]$AZPfxPassSecure,
+        [Parameter(ParameterSetName='DeprecatedCertFile',Mandatory)]
         [string]$AZPfxPass,
         [Parameter(ParameterSetName='Token',Mandatory)]
         [string]$AZAccessToken,
+        [Parameter(ParameterSetName='TokenSecure',Mandatory)]
+        [securestring]$AZAccessTokenSecure,
         [Parameter(ParameterSetName='IMDS',Mandatory)]
         [switch]$AZUseIMDS,
+        [Parameter(ParameterSetName='IMDS')]
+        [string]$AZArcAgentAPIVersion = '2021-02-01',
         [ValidateSet('AzureCloud', 'AzureUSGovernment', 'AzureGermanCloud', 'AzureChinaCloud')]
         [string]$AZEnvironment = 'AzureCloud',
+        [switch]$AZPrivateDns,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraConnectParams
     )
 
-    Set-AZEnvironment $AZEnvironment
+    Set-AZEnvironment -AZEnvironment $AZEnvironment -AZPrivateDns:$AZPrivateDns.IsPresent
 
     # https://docs.microsoft.com/en-us/azure/active-directory/develop/v1-oauth2-client-creds-grant-flow
     # https://docs.microsoft.com/en-us/azure/active-directory/develop/active-directory-certificate-credentials
 
-    # just return if we already have a valid Bearer token
+    if ('TokenSecure' -eq $PSCmdlet.ParameterSetName) {
+        # convert the secure token to a normal string so we can parse it
+        $AZAccessToken = [pscredential]::new('a',$AZAccessTokenSecure).GetNetworkCredential().Password
+    }
+    if ('Token','TokenSecure' -contains $PSCmdlet.ParameterSetName) {
+        # for explicit token payloads, always overwrite the cached token value
+        Write-Debug "Attempting to parse explicit access token"
+        $token = ConvertFrom-AccessToken $AZAccessToken
+        Write-Verbose "Authenticating with provided access token for tenant $($token.tenant)"
+        $script:AZToken = [pscustomobject]@{
+            Expires    = [DateTimeOffset]::FromUnixTimeSeconds($token.expires_on).AddMinutes(-5)
+            AuthHeader = @{ Authorization = "Bearer $($token.access_token)" }
+            Tenant     = $token.tenant
+        }
+        return
+    }
+
+    # return if we already have a valid Bearer token unless the Tenant has changed
     if ($script:AZToken ) {
-        Write-Debug "Current Token Expires: $($script:AZToken.Expires)"
-        if ((Get-DateTimeOffsetNow) -lt $script:AZToken.Expires) {
-            Write-Debug "Existing token has not expired."
-            return
+        # No $AZTenantId here means IMDS which we should be fine to cache
+        if (-not $AZTenantId -or $AZTenantId -eq $script:AZToken.Tenant) {
+            Write-Debug "Current token for tenant $($script:AZToken.Tenant) expires: $($script:AZToken.Expires)"
+            if ((Get-DateTimeOffsetNow) -lt $script:AZToken.Expires) {
+                Write-Debug "Existing token has not expired."
+                return
+            }
         }
     }
 
-    if ('Token' -eq $PSCmdlet.ParameterSetName) {
-        # decode the token payload so we can check its expiration
-        Write-Verbose "Authenticating with provided access token"
-        $token = ConvertFrom-AccessToken $AZAccessToken
-
-    } elseif ('IMDS' -eq $PSCmdlet.ParameterSetName) {
+    if ('IMDS' -eq $PSCmdlet.ParameterSetName) {
         # If the module is running from an Azure resource utilizing Managed Service Identity (MSI),
         # we can get an access token via the Instance Metadata Service (IMDS):
         # https://docs.microsoft.com/en-us/azure/active-directory/managed-service-identity/how-to-use-vm-token#get-a-token-using-azure-powershell
         # Azure Automation apparently requires a different metadata endpoint as described here:
-        # https://docs.microsoft.com/en-us/azure/automation/enable-managed-identity-for-automation#sample-get-request
+        # https://learn.microsoft.com/en-us/azure/automation/enable-managed-identity-for-automation#get-access-token-for-system-assigned-managed-identity-using-http-get
+        # Arc-enabled Servers use the same IDENTITY_ENDPOINT as Azure Automation, but seem to require the api-version parameter where Azure Automation doesn't.
+        # https://learn.microsoft.com/en-us/azure/azure-arc/servers/managed-identity-authentication
+        # Arc supported versions: 2021-02-01 2020-06-01 2019-11-01 2019-08-15
         Write-Verbose "Authenticating with Instance Metadata Service (IMDS)"
 
-        $body = @{ resource = "$($script:AZEnvironment.ManagementUrl)/" }
+        $body = @{
+            'api-version' = $AZArcAgentAPIVersion
+            resource = '{0}/' -f $script:AZEnvironment.ResourceManagerUrl
+        }
         $headers = @{ Metadata='true' }
 
         # check for the IDENTITY_ENDPOINT environment variable
         if (-not [String]::IsNullOrWhiteSpace($env:IDENTITY_ENDPOINT)) {
-            Write-Debug "Found env IDENTITY_ENPOINT: $($env:IDENTITY_ENDPOINT)"
+            Write-Debug "Found env IDENTITY_ENDPOINT: $($env:IDENTITY_ENDPOINT)"
             $metadataUri = $env:IDENTITY_ENDPOINT
 
             # check for the IDENTITY_HEADER environment variable
@@ -449,14 +584,54 @@ function Connect-AZTenant {
             # use the default/VM metadata endpoint
             Write-Debug "Using default/VM metadata endpoint"
             $metadataUri = 'http://169.254.169.254/metadata/identity/oauth2/token'
-            $body.'api-version' = '2018-02-01'
         }
 
+        $queryParams = @{
+            Uri = $metadataUri
+            Method = 'GET'
+            Body = $body
+            Headers = $headers
+            ErrorAction = 'Stop'
+            Verbose = $false
+            Debug = $false
+        }
         try {
-            $token = Invoke-RestMethod $metadataUri -Body $body -Headers $headers @script:UseBasic -EA Stop
-        } catch { throw }
+            Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body | ConvertTo-Json -Compress)"
+            $tokResponse = Invoke-RestMethod @queryParams @script:UseBasic
+        } catch {
+            # Arc-enabled servers will send a 401 response prompting to retry with Basic auth using the contents
+            # of a local file specified in the WWW-Authenticate header.
+            # But the way we access the headers in the response is different between PowerShell 5.1 and 7+ because
+            # the .NET types are significantly different.
+            if ($_.Exception.Response -and 401 -eq $_.Exception.Response.StatusCode) {
+                $exHeaders = $_.Exception.Response.Headers
+                if ('WwwAuthenticate' -in $exHeaders.PSObject.Properties.Name) {
+                    $authHeader = $exHeaders.WwwAuthenticate.Parameter
+                } elseif ('WWW-Authenticate' -in $exHeaders) {
+                    $authHeader = $exHeaders['WWW-Authenticate']
+                } else {
+                    Write-Debug "No WWW-Authenticate header found. Re-throwing exception"
+                    throw
+                }
+                # parse the file name and get the contents
+                Write-Debug "WWW-Authenticate header: $authHeader"
+                $keyFile = $authHeader.Split('=')[1]
+                $key = Get-Content $keyFile -Raw
+                # re-try with the requested Basic auth
+                try {
+                    Write-Debug "Retrying with Basic auth using key with length $($key.Length)"
+                    $queryParams.Headers.Authorization = "Basic $key"
+                    Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body | ConvertTo-Json -Compress)"
+                    $tokResponse = Invoke-RestMethod @queryParams @script:UseBasic
+                } catch {
+                    throw
+                }
+            } else {
+                throw
+            }
+        }
 
-    } elseif ($PSCmdlet.ParameterSetName -in 'Credential','CredentialInsecure') {
+    } elseif ($PSCmdlet.ParameterSetName -in 'Credential','DeprecatedCredentialInsecure') {
         # We need the plaintext password to authenticate with.
         if ('Credential' -eq $PSCmdlet.ParameterSetName) {
             $AZAppUsername = $AZAppCred.UserName
@@ -464,27 +639,63 @@ function Connect-AZTenant {
         }
 
         Write-Verbose "Authenticating with password based credential"
-        $clientId = [uri]::EscapeDataString($AZAppUsername)
-        $clientSecret = [uri]::EscapeDataString($AZAppPasswordInsecure)
-        $resource = [uri]::EscapeDataString("$($script:AZEnvironment.ManagementUrl)/")
-        $authBody = "grant_type=client_credentials&client_id=$clientId&client_secret=$clientSecret&resource=$resource"
+        $queryParams = @{
+            Uri = '{0}/{1}/oauth2/token' -f $script:AZEnvironment.ActiveDirectoryUrl, $AZTenantId
+            Method = 'POST'
+            Body = @{
+                grant_type = 'client_credentials'
+                client_id = $AZAppUsername
+                client_secret = $AZAppPasswordInsecure
+                resource = '{0}/' -f $script:AZEnvironment.ResourceManagerUrl
+            }
+            ErrorAction = 'Stop'
+            Verbose = $false
+            Debug = $false
+        }
         try {
-            $token = Invoke-RestMethod "$($script:AZEnvironment.ActiveDirectoryUrl)/$($AZTenantId)/oauth2/token" `
-                -Method Post -Body $authBody @script:UseBasic -EA Stop
+            Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$(($queryParams.Body | ConvertTo-Json).Replace($AZAppPasswordInsecure,'<redacted>'))"
+            $tokResponse = Invoke-RestMethod @queryParams @script:UseBasic
         } catch { throw }
 
-    } elseif ($PSCmdlet.ParameterSetName -in 'CertThumbprint','CertFile') {
+    } elseif ($PSCmdlet.ParameterSetName -in 'CertThumbprint','CertFile','DeprecatedCertFile') {
 
         if ('CertThumbprint' -eq $PSCmdlet.ParameterSetName) {
-            Write-Debug "Looking for cert thumbprint $AZCertThumbprint"
             # Look up the cert based on the thumbprint
-            # check CurrentUser first
-            if (-not ($cert = Get-Item "Cert:\CurrentUser\My\$AZCertThumbprint" -EA Ignore)) {
-                # check LocalMachine
-                if (-not ($cert = Get-Item "Cert:\LocalMachine\My\$AZCertThumbprint" -EA Ignore)) {
-                    throw "Certificate with thumbprint $AZCertThumbprint not found in CurrentUser or LocalMachine stores."
+            $cert = $null
+
+            # check CurrentUser first using .NET instead of Cert:\ since the latter
+            # doesn't work on Linux
+            Write-Debug "Checking for cert thumbprint $AZCertThumbprint in CurrentUser store."
+            $cuStore = [Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
+            try {
+                $cuStore.Open('ReadOnly')
+                $cert = $cuStore.Certificates.Find('FindByThumbprint', $AZCertThumbprint, $false)
+            } catch {
+                $PSCmdlet.WriteWarning($_)
+            } finally {
+                $cuStore.Close()
+            }
+
+            # check LocalMachine next. This works on Windows, and maybe on MacOS,
+            # but not on Linux as of PS 7.5.
+            # MethodInvocationException: Exception calling "Open" with "1" argument(s): "Unix LocalMachine X509Store is limited to the Root and CertificateAuthority stores."
+            if (-not $cert) {
+                Write-Debug "Checking for cert thumbprint $AZCertThumbprint in LocalMachine store."
+                $lmStore = [Security.Cryptography.X509Certificates.X509Store]::new('My', 'LocalMachine')
+                try {
+                    $lmStore.Open('ReadOnly')
+                    $cert = $lmStore.Certificates.Find('FindByThumbprint', $AZCertThumbprint, $false)
+                } catch {
+                    $PSCmdlet.WriteWarning($_)
+                } finally {
+                    $lmStore.Close()
                 }
             }
+
+            if (-not $cert) {
+                throw "Certificate with thumbprint $AZCertThumbprint not found in CurrentUser or LocalMachine stores."
+            }
+
         } else {
             Write-Debug "Looking for cert pfx $AZCertPfx"
             $AZCertPfx = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AZCertPfx)
@@ -520,6 +731,9 @@ function Connect-AZTenant {
 
             # We're working with a PFX file, so import into an X509Certificate2 object
             try {
+                if ('CertFile' -eq $PSCmdlet.ParameterSetName) {
+                    $AZPfxPass = [pscredential]::new('a',$AZPfxPassSecure).GetNetworkCredential().Password
+                }
                 $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
                     $AZPfxObj,
                     $AZPfxPass,
@@ -528,28 +742,20 @@ function Connect-AZTenant {
             } catch { throw }
         }
 
-        # make sure it has a private key attached that won't break
+        # A thumbprint lookup returns a certificate collection.
+        $cert = @($cert)[0]
+
+        # make sure it has an RSA private key for RS256 signing
         if (-not $cert.HasPrivateKey) {
             throw "Private key missing for certificate with thumbprint $($cert.Thumbprint)."
         }
-        if ($null -eq $cert.PrivateKey -or $cert.PrivateKey -isnot [Security.Cryptography.AsymmetricAlgorithm]) {
-            throw "Private key invalid for certificate with thumbprint $($cert.Thumbprint)."
+        $privKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+        if ($null -eq $privKey) {
+            throw "RSA private key missing or invalid for certificate with thumbprint $($cert.Thumbprint)."
         }
-        $privKey = $cert.PrivateKey
-        if ($privKey -isnot [Security.Cryptography.RSACryptoServiceProvider]) {
-            # On non-Windows, the private key ends up being of type RSAOpenSsl
-            # which for some reason doesn't allow reading of the KeySize attribute
-            # which then breaks New-Jws's internal validation checks. So we need
-            # to convert it to an RSACryptoServiceProvider object instead.
-            $keyParams = $privKey.ExportParameters($true)
-            $privKey = [Security.Cryptography.RSACryptoServiceProvider]::new()
-            $privKey.ImportParameters($keyParams)
-        }
+        Write-Debug "Private key is type $($privKey.GetType().FullName)"
 
         Write-Verbose "Authenticating with certificate based credential"
-        $clientId = [uri]::EscapeDataString($AZAppUsername)
-        $assertType = [uri]::EscapeDataString('urn:ietf:params:oauth:client-assertion-type:jwt-bearer')
-        $resource = [uri]::EscapeDataString("$($script:AZEnvironment.ManagementUrl)/")
 
         # build the JWT
         $jwtHead = @{
@@ -570,19 +776,34 @@ function Connect-AZTenant {
             $jwt = New-Jws $privKey $jwtHead $payload -Compact -NoHeaderValidation -EA Stop
         } catch { throw }
 
-        $authBody = "grant_type=client_credentials&client_id=$clientId&resource=$resource&client_assertion_type=$assertType&client_assertion=$jwt"
+        $queryParams = @{
+            Uri = '{0}/{1}/oauth2/token' -f $script:AZEnvironment.ActiveDirectoryUrl, $AZTenantId
+            Method = 'POST'
+            Body = @{
+                grant_type = 'client_credentials'
+                client_id = $AZAppUsername
+                resource = '{0}/' -f $script:AZEnvironment.ResourceManagerUrl
+                client_assertion_type = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+                client_assertion = $jwt
+            }
+            ErrorAction = 'Stop'
+            Verbose = $false
+            Debug = $false
+        }
         try {
-            $token = Invoke-RestMethod "$($script:AZEnvironment.ActiveDirectoryUrl)/$($AZTenantId)/oauth2/token" `
-                -Method Post -Body $authBody @script:UseBasic -EA Stop
+            Write-Debug "$($queryParams.Method) $($queryParams.Uri)`n$($queryParams.Body | ConvertTo-Json -Compress)"
+            $tokResponse = Invoke-RestMethod @queryParams @script:UseBasic
         } catch { throw }
     }
 
-    Write-Debug "Retrieved token expiration: $($token.expires_on)"
+    Write-Debug "Retrieved token expiration: $($tokResponse.expires_on)"
+    $token = ConvertFrom-AccessToken $tokResponse.access_token
 
     # create a token object we can use for subsequent calls with a 5 min buffer on the expiration
     $script:AZToken = [pscustomobject]@{
         Expires    = [DateTimeOffset]::FromUnixTimeSeconds($token.expires_on).AddMinutes(-5)
         AuthHeader = @{ Authorization = "Bearer $($token.access_token)" }
+        Tenant     = $token.tenant
     }
 }
 
@@ -600,8 +821,9 @@ function Get-AZZoneId {
     if (!$script:AZRecordZones) { $script:AZRecordZones = @{} }
 
     # check for the record in the cache
-    if ($script:AZRecordZones.ContainsKey($RecordName)) {
-        return $script:AZRecordZones.$RecordName
+    $recKey = '{0}/{1}/{2}' -f $script:AZEnvironment.ApiEndpoint, $AZSubscriptionId, $RecordName
+    if ($script:AZRecordZones.ContainsKey($recKey)) {
+        return $script:AZRecordZones.$recKey
     }
 
     # https://docs.microsoft.com/en-us/rest/api/dns/zones/list
@@ -610,17 +832,32 @@ function Get-AZZoneId {
     # subscription. There's also no way to filter the list server side and the maximum results
     # per query is 100. So we basically have to keep querying until there's no 'nextLink' in
     # the response.
-    $url = "$($script:AZEnvironment.ResourceManagerUrl)/subscriptions/$($AZSubscriptionId)/providers/Microsoft.Network/dnszones?api-version=2018-03-01-preview"
-    $zones = @()
-    do {
-        Write-Debug "Querying zones list page"
+    $url = '{0}/subscriptions/{1}/providers/Microsoft.Network/{2}?api-version={3}' -f @(
+        $script:AZEnvironment.ResourceManagerUrl,
+        $AZSubscriptionId,
+        $script:AZEnvironment.ApiEndpoint,
+        $script:AZEnvironment.ApiVersion
+    )
+    $zones = do {
+        $queryParams = @{
+            Uri = $url
+            Headers = $script:AZToken.AuthHeader
+            ErrorAction = 'Stop'
+            Verbose = $false
+            Debug = $false
+        }
+        Write-Debug "GET $($queryParams.Uri)"
         try {
-            $response = Invoke-RestMethod $url -Headers $script:AZToken.AuthHeader @script:UseBasic
+            $response = Invoke-RestMethod @queryParams @script:UseBasic
         } catch { throw }
-        # grab the public zones from the response
-        $zones += $response.value | Where-Object { $_.properties.zoneType -eq 'Public' }
-        $url = $response.nextLink
-    } while ($null -ne $url)
+        # send the zones from the response to the pipeline
+        if ($AZPrivateDns) {
+            $response.value
+        } else {
+            $response.value | Where-Object { $_.properties.zoneType -eq 'Public' }
+        }
+        $queryParams.Uri = $response.nextLink
+    } while ($null -ne $queryParams.Uri)
     Write-Verbose "$($zones.Count) zone(s) found"
 
     # Since Azure could be hosting both apex and sub-zones, we need to find the closest/deepest
@@ -642,7 +879,7 @@ function Get-AZZoneId {
             # check for duplicate zones
             $zoneMatches = @($zones | Where-Object { $_.name -eq $zoneTest })
             if ($zoneMatches.Count -gt 1) {
-                Write-Verbose "$($zoneMatches.Count) public copies of $zoneTest zone found: `n$(($zoneMatches.id -join "`n"))"
+                Write-Verbose "$($zoneMatches.Count) matches for $zoneTest zone found: `n$(($zoneMatches.id -join "`n"))"
 
                 # check for a 'poshacme' tag
                 $taggedMatches = @($zoneMatches | Where-Object { $_.tags.poshacme })
@@ -650,16 +887,16 @@ function Get-AZZoneId {
                     Write-Verbose "Using 'poshacme' tagged copy of the zone."
                     $zoneID = $taggedMatches[0].id
                 } elseif ($taggedMatches.Count -eq 0) {
-                    throw "$($zoneMatches.Count) public copies of $zoneTest zone found. Please use 'poshacme' tag on the live copy. See plugin usage guide for details."
+                    throw "$($zoneMatches.Count) matches for $zoneTest zone found. Please use 'poshacme' tag on the live copy. See plugin usage guide for details."
                 } else {
-                    throw "$($taggedMatches.Count) public copies of $zoneTest are tagged with 'poshacme'. Please remove all but one to indicate which copy is live. See plugin usage guide for details."
+                    throw "$($taggedMatches.Count) matches for $zoneTest are tagged with 'poshacme'. Please remove all but one to indicate which copy is live. See plugin usage guide for details."
                 }
             } else {
                 # no dupes, first match is the winner
                 $zoneID = $zoneMatches[0].id
             }
 
-            $script:AZRecordZones.$RecordName = $zoneID
+            $script:AZRecordZones.$recKey = $zoneID
             return $zoneID
         }
     }
@@ -677,20 +914,29 @@ function Get-AZTxtRecord {
     )
 
     # parse the zone name from the zone id and strip it from $RecordName
-    # to get the relativeRecordSetName
+    # to get the relative name
     $zoneName = $ZoneID.Substring($ZoneID.LastIndexOf('/')+1)
-    $relName = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $relName = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
     if ($relName -eq [string]::Empty) {
         $relName = '@'
     }
+    Write-Debug "zoneName = $zoneName, relName = $relName"
 
     $recID = "$ZoneID/TXT/$($relName)"
 
     # query the specific record we're looking to modify
     Write-Verbose "Querying $RecordName"
+    $queryParams = @{
+        Uri = '{0}{1}?api-version={2}' -f $script:AZEnvironment.ResourceManagerUrl, $recID, $script:AZEnvironment.ApiVersion
+        Method = 'GET'
+        Headers = $script:AZToken.AuthHeader
+        ErrorAction = 'Stop'
+        Verbose = $false
+        Debug = $false
+    }
+    Write-Debug "$($queryParams.Method) $($queryParams.Uri)"
     try {
-        $rec = Invoke-RestMethod "$($script:AZEnvironment.ResourceManagerUrl)$($recID)?api-version=2018-03-01-preview" `
-            -Headers $script:AZToken.AuthHeader @script:UseBasic
+        $rec = Invoke-RestMethod @queryParams @script:UseBasic
     } catch {}
 
     if ($rec) {
@@ -707,8 +953,8 @@ function Set-AZEnvironment {
     param (
         [Parameter(Mandatory,Position=0)]
         [ValidateSet('AzureCloud', 'AzureUSGovernment', 'AzureGermanCloud', 'AzureChinaCloud')]
-        [string]
-        $azEnvironment
+        [string]$AZEnvironment,
+        [switch]$AZPrivateDns
     )
     # The documentation for the endpoints is scattered across the developer guides for the different clouds on MSDN
     # But the most consolidated place was in the azure-cli repo
@@ -738,9 +984,11 @@ function Set-AZEnvironment {
     $CloudEnvironments = @{
         AzureCloud = $AzureCloud
         AzureUSGovernment = $AzureUSGovernment
-        AzureGerman = $AzureGermanCloud
+        AzureGermanCloud = $AzureGermanCloud
         AzureChinaCloud = $AzureChinaCloud
     }
 
     $script:AZEnvironment = $CloudEnvironments[$azEnvironment]
+    $script:AZEnvironment.ApiEndpoint = if ($AZPrivateDns) { 'privateDnsZones' } else { 'dnszones' }
+    $script:AZEnvironment.ApiVersion = if ($AZPrivateDns) { '2018-09-01' } else { '2018-05-01' }
 }

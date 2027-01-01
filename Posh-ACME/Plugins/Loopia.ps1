@@ -11,7 +11,7 @@ function Add-DnsTxt {
         [string]$LoopiaUser,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$LoopiaPass,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$LoopiaPassInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -19,7 +19,7 @@ function Add-DnsTxt {
 
     # grab the plaintext password if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $LoopiaPassInsecure = (New-Object PSCredential "user",$LoopiaPass).GetNetworkCredential().Password
+        $LoopiaPassInsecure = [pscredential]::new('a',$LoopiaPass).GetNetworkCredential().Password
     }
     $creds = @($LoopiaUser,$LoopiaPassInsecure)
 
@@ -30,7 +30,7 @@ function Add-DnsTxt {
     Write-Debug "Found zone $zoneName"
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     if (-not (Test-LoopiaSubdomainExists $recShort $zoneName $creds)) {
         # we need to add the "subdomain" object before we add records to it
@@ -63,10 +63,10 @@ function Add-DnsTxt {
         The Loopia API username.
 
     .PARAMETER LoopiaPass
-        The Loopia API password. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The Loopia API password.
 
     .PARAMETER LoopiaPassInsecure
-        The Loopia API password. This standard String version may be used on any OS.
+        (DEPRECATED) The Loopia API password.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -76,11 +76,6 @@ function Add-DnsTxt {
         Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@loopiaapi' $pass
 
         Adds the specified TXT record with the specified value using a secure password.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@loopiaapi' 'pass-value'
-
-        Adds the specified TXT record with the specified value using a plaintext password.
     #>
 }
 
@@ -95,7 +90,7 @@ function Remove-DnsTxt {
         [string]$LoopiaUser,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=3)]
         [securestring]$LoopiaPass,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=3)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=3)]
         [string]$LoopiaPassInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -103,7 +98,7 @@ function Remove-DnsTxt {
 
     # grab the plaintext password if the secure version was used
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $LoopiaPassInsecure = (New-Object PSCredential "user",$LoopiaPass).GetNetworkCredential().Password
+        $LoopiaPassInsecure = [pscredential]::new('a',$LoopiaPass).GetNetworkCredential().Password
     }
     $creds = @($LoopiaUser,$LoopiaPassInsecure)
 
@@ -114,7 +109,7 @@ function Remove-DnsTxt {
     Write-Debug "Found zone $zoneName"
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     if (-not (Test-LoopiaSubdomainExists $recShort $zoneName $creds)) {
         Write-Debug "Record $RecordName with value $TxtValue doesn't exist. Nothing to do."
@@ -154,10 +149,10 @@ function Remove-DnsTxt {
         The Loopia API username.
 
     .PARAMETER LoopiaPass
-        The Loopia API password. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The Loopia API password.
 
     .PARAMETER LoopiaPassInsecure
-        The Loopia API password. This standard String version may be used on any OS.
+        (DEPRECATED) The Loopia API password.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -167,11 +162,6 @@ function Remove-DnsTxt {
         Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@loopiaapi' $pass
 
         Removes the specified TXT record with the specified value using a secure password.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'user@loopiaapi' 'pass-value'
-
-        Removes the specified TXT record with the specified value using a plaintext password.
     #>
 }
 
@@ -235,7 +225,7 @@ function Format-LoopiaXmlBody {
 
     # add the record object if necessary
     if ($TxtValue) {
-        $xml += "<param><struct><member><name>type</name><value><string>TXT</string></value></member><member><name>priority</name><value><int>0</int></value></member><member><name>ttl</name><value><int>300</int></value></member><member><name>rdata</name><value><string>$TxtValue</string></value></member></struct></param>"
+        $xml += "<param><value><struct><member><name>type</name><value><string>TXT</string></value></member><member><name>priority</name><value><int>0</int></value></member><member><name>ttl</name><value><int>300</int></value></member><member><name>rdata</name><value><string>$TxtValue</string></value></member></struct></value></param>"
     } elseif ($RecordID) {
         $xml += "<param><value><int>$RecordID</int></value></param>"
     }

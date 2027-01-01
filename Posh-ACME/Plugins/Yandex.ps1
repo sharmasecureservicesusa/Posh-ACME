@@ -9,7 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$YDAdminToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$YDAdminTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -18,7 +18,7 @@ function Add-DnsTxt {
     # grab the cleartext token if the secure version was used
     # and make the auth header
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $YDAdminTokenInsecure = (New-Object PSCredential "user",$YDAdminToken).GetNetworkCredential().Password
+        $YDAdminTokenInsecure = [pscredential]::new('a',$YDAdminToken).GetNetworkCredential().Password
     }
     $AuthHeader = @{ PddToken = $YDAdminTokenInsecure }
 
@@ -28,7 +28,7 @@ function Add-DnsTxt {
     } catch { throw }
 
     # separate the portion of the name that doesn't contain the zone name
-    $recShort = ($RecordName -ireplace [regex]::Escape($zoneName), [string]::Empty).TrimEnd('.')
+    $recShort = $RecordName -ireplace "\.?$([regex]::Escape($zoneName.TrimEnd('.')))$",''
 
     if ($rec) {
         Write-Debug "Record $RecordName already contains $TxtValue. Nothing to do."
@@ -60,10 +60,10 @@ function Add-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER YDAdminToken
-        The Yandex admin token generated for your account. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The Yandex admin token generated for your account.
 
     .PARAMETER YDAdminTokenInsecure
-        The Yandex admin token generated for your account. This standard String version may be used on any OS.
+        (DEPRECATED) The Yandex admin token generated for your account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -73,11 +73,6 @@ function Add-DnsTxt {
         PS C:\>Add-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Adds the specified TXT record with the specified value using a secure token.
-
-    .EXAMPLE
-        Add-DnsTxt '_acme-challenge.example.com' 'txt-value' 'my-token'
-
-        Adds the specified TXT record with the specified value using a plaintext token.
     #>
 }
 
@@ -90,7 +85,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(ParameterSetName='Secure',Mandatory,Position=2)]
         [securestring]$YDAdminToken,
-        [Parameter(ParameterSetName='Insecure',Mandatory,Position=2)]
+        [Parameter(ParameterSetName='DeprecatedInsecure',Mandatory,Position=2)]
         [string]$YDAdminTokenInsecure,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
@@ -99,7 +94,7 @@ function Remove-DnsTxt {
     # grab the cleartext token if the secure version was used
     # and make the auth header
     if ('Secure' -eq $PSCmdlet.ParameterSetName) {
-        $YDAdminTokenInsecure = (New-Object PSCredential "user",$YDAdminToken).GetNetworkCredential().Password
+        $YDAdminTokenInsecure = [pscredential]::new('a',$YDAdminToken).GetNetworkCredential().Password
     }
     $AuthHeader = @{ PddToken = $YDAdminTokenInsecure }
 
@@ -139,10 +134,10 @@ function Remove-DnsTxt {
         The value of the TXT record.
 
     .PARAMETER YDAdminToken
-        The Yandex admin token generated for your account. This SecureString version can only be used on Windows or any OS with PowerShell 6.2+.
+        The Yandex admin token generated for your account.
 
     .PARAMETER YDAdminTokenInsecure
-        The Yandex admin token generated for your account. This standard String version may be used on any OS.
+        (DEPRECATED) The Yandex admin token generated for your account.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -152,11 +147,6 @@ function Remove-DnsTxt {
         PS C:\>Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' $token
 
         Removes the specified TXT record with the specified value using a secure token.
-
-    .EXAMPLE
-        Remove-DnsTxt '_acme-challenge.example.com' 'txt-value' 'my-token'
-
-        Removes the specified TXT record with the specified value using a plaintext token.
     #>
 }
 function Save-DnsTxt {

@@ -24,6 +24,23 @@ if (-not $PSEdition -or $PSEdition -eq 'Desktop') {
     }
 }
 
+# Before we import CryptoHelper, warn if there are any older versions of BouncyCastle.Cryptography
+# already loaded on Desktop edition
+if (-not $PSEdition -or $PSEdition -eq 'Desktop') {
+    $bcAssemblies = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object {
+        $_.GetName().Name -eq 'BouncyCastle.Cryptography'
+    }
+    foreach ($bc in $bcAssemblies) {
+        $bcVersion = [version]([Diagnostics.FileVersionInfo]::GetVersionInfo($bc.Location).FileVersion)
+        if ($bcVersion -lt [version]'2.7.0.0') {
+            Write-Warning "An older version of BouncyCastle.Cryptography is loaded, $($bcVersion). Expected 2.7.0 or later. This may cause compatibility issues with Posh-ACME. Please start a new PowerShell session to ensure a clean environment."
+        }
+    }
+}
+
+# Import the embedded CryptoHelper module
+Import-Module (Join-Path $PSScriptRoot 'CryptoHelper/CryptoHelper.psd1') -Scope Local -ErrorAction Stop
+
 # Get public and private function definition files.
 $Public  = @( Get-ChildItem -Path $PSScriptRoot\Public\*.ps1 -ErrorAction Ignore )
 $Private = @( Get-ChildItem -Path $PSScriptRoot\Private\*.ps1 -ErrorAction Ignore )
@@ -42,16 +59,19 @@ Foreach($import in @($Public + $Private))
 $script:WellKnownDirs = @{
     LE_PROD = 'https://acme-v02.api.letsencrypt.org/directory'
     LE_STAGE = 'https://acme-staging-v02.api.letsencrypt.org/directory'
-    BUYPASS_PROD = 'https://api.buypass.com/acme/directory'
-    BUYPASS_TEST = 'https://api.test4.buypass.no/acme/directory'
     ZEROSSL_PROD = 'https://acme.zerossl.com/v2/DV90'
+    GOOGLE_PROD = 'https://dv.acme-v02.api.pki.goog/directory'
+    GOOGLE_STAGE = 'https://dv.acme-v02.test-api.pki.goog/directory'
+    SSLCOM_RSA = 'https://acme.ssl.com/sslcom-dv-rsa'
+    SSLCOM_ECC = 'https://acme.ssl.com/sslcom-dv-ecc'
+    ACTALIS_PROD = 'https://acme-api.actalis.com/acme/directory'
 }
 $script:HEADER_NONCE = 'Replay-Nonce'
-$script:USER_AGENT = "Posh-ACME/4.7.1 PowerShell/$($PSVersionTable.PSVersion)"
+$script:USER_AGENT = "Posh-ACME/4.38.0 PowerShell/$($PSVersionTable.PSVersion)"
 $script:COMMON_HEADERS = @{'Accept-Language'='en-us,en;q=0.5'}
 
 # Add an appropriate platform to the user-agent if possible
-if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+if (Test-WinOnly) {
     $script:USER_AGENT += " Platform/Windows"
 } elseif ($IsLinux) {
     $script:USER_AGENT += " Platform/Linux"

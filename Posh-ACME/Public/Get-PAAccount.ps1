@@ -3,7 +3,7 @@ function Get-PAAccount {
     [OutputType('PoshACME.PAAccount')]
     param(
         [Parameter(ParameterSetName='Specific',Position=0,ValueFromPipeline,ValueFromPipelineByPropertyName)]
-        [ValidateScript({Test-ValidFriendlyName $_ -ThrowOnFail})]
+        [ValidateScript({Test-FriendlyName $_ -ThrowOnFail})]
         [Alias('Name')]
         [string]$ID,
         [Parameter(ParameterSetName='List',Mandatory)]
@@ -14,7 +14,7 @@ function Get-PAAccount {
         [Parameter(ParameterSetName='List')]
         [string[]]$Contact,
         [Parameter(ParameterSetName='List')]
-        [ValidateScript({Test-ValidKeyLength $_ -ThrowOnFail})]
+        [ValidateScript({Test-KeyLength $_ -ThrowOnFail})]
         [Alias('AccountKeyLength')]
         [string[]]$KeyLength,
         [switch]$Refresh,
@@ -27,6 +27,13 @@ function Get-PAAccount {
         if (-not ($server = Get-PAServer)) {
             try { throw "No ACME server configured. Run Set-PAServer first." }
             catch { $PSCmdlet.ThrowTerminatingError($_) }
+        }
+
+        # Remove the Contact param if necessary
+        if ($server.IgnoreContact -and 'Contact' -in $PSBoundParameters.Keys) {
+            Write-Debug "Ignoring explicit Contact parameter."
+            $null = $PSBoundParameters.Remove('Contact')
+            $Contact = $null
         }
 
         # make sure the Contact emails have a "mailto:" prefix
@@ -77,7 +84,7 @@ function Get-PAAccount {
 
             # filter by KeyLength if specified
             if ('KeyLength' -in $PSBoundParameters.Keys) {
-                $accts = $accts | Where-Object { $_.KeyLength -eq $KeyLength }
+                $accts = $accts | Where-Object { $_.KeyLength -in $KeyLength }
             }
 
             # filter by Contact if specified
@@ -131,77 +138,4 @@ function Get-PAAccount {
             }
         }
     }
-
-
-
-
-
-    <#
-    .SYNOPSIS
-        Get ACME account details.
-
-    .DESCRIPTION
-        Returns details such as Email, key length, and status for one or more ACME accounts previously created.
-
-    .PARAMETER ID
-        The account id value as returned by the ACME server. 'Name' is also an alias for this parameter.
-
-    .PARAMETER List
-        If specified, the details for all accounts will be returned.
-
-    .PARAMETER Status
-        A Status string to filter the list of accounts with.
-
-    .PARAMETER Contact
-        One or more email addresses to filter the list of accounts with. Returned accounts must match exactly (not including the order).
-
-    .PARAMETER KeyLength
-        The type and size of private key to filter the list of accounts with. For RSA keys, specify a number between 2048-4096 (divisible by 128). For ECC keys, specify either 'ec-256' or 'ec-384'.
-
-    .PARAMETER Refresh
-        If specified, any account details returned will be freshly queried from the ACME server (excluding deactivated accounts). Otherwise, cached details will be returned.
-
-    .PARAMETER ExtraParams
-        This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
-
-    .EXAMPLE
-        Get-PAAccount
-
-        Get cached ACME account details for the currently selected account.
-
-    .EXAMPLE
-        Get-PAAccount -ID 1234567
-
-        Get cached ACME account details for the specified account ID.
-
-    .EXAMPLE
-        Get-PAAccount -List
-
-        Get all cached ACME account details.
-
-    .EXAMPLE
-        Get-PAAccount -Refresh
-
-        Get fresh ACME account details for the currently selected account.
-
-    .EXAMPLE
-        Get-PAAccount -List -Refresh
-
-        Get fresh ACME account details for all accounts.
-
-    .EXAMPLE
-        Get-PAAccount -List -Contact user1@example.com
-
-        Get cached ACME account details for all accounts that have user1@example.com as the only contact.
-
-    .LINK
-        Project: https://github.com/rmbolger/Posh-ACME
-
-    .LINK
-        Set-PAAccount
-
-    .LINK
-        New-PAAccount
-
-    #>
 }

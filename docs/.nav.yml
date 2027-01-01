@@ -1,0 +1,11 @@
+nav:
+  - index.md
+  - Tutorial
+  - Functions
+  - Plugins
+  - Guides
+  - FAQ
+
+flatten_single_child_sections: true
+sort:
+  type: alphabetical

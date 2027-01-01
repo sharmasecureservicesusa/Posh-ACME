@@ -2,7 +2,7 @@ Describe "Get-PAOrder" {
 
     BeforeAll {
         $env:POSHACME_HOME = 'TestDrive:\'
-        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1')
+        Import-Module (Join-Path $PSScriptRoot '..\Posh-ACME\Posh-ACME.psd1') -Force
     }
 
     Context "No Server" {
@@ -242,7 +242,23 @@ Describe "Get-PAOrder" {
             $order.Plugin            | Should -Not -BeNullOrEmpty
             $order.PfxPassB64U       | Should -BeNullOrEmpty
             $order.PfxPass           | Should -Not -BeNullOrEmpty
+            foreach ($identifier in $order.identifiers) {
+                $identifier | Should -BeOfType [hashtable]
+                $identifier.Keys | Should -Contain 'type'
+                $identifier.Keys | Should -Contain 'value'
+            }
 
+        }
+
+        It "Repairs ARIRetryAfter dates loaded from JSON" {
+            $orderPath = Join-Path $TestDrive 'srvr1\acct1\altname\order.json'
+            $orderJson = Get-Content -Raw $orderPath | ConvertFrom-Json
+            $retryDate = [DateTime]::Parse('2030-01-01T01:00:00Z').ToUniversalTime()
+            $orderJson | Add-Member 'ARIRetryAfter' $retryDate -Force
+            $orderJson | ConvertTo-Json -Depth 10 | Set-Content $orderPath
+
+            $order = Get-PAOrder -Name 'altname'
+            $order.ARIRetryAfter | Should -BeExactly '2030-01-01T01:00:00Z'
         }
 
         It "Returns List Results" -TestCases @(

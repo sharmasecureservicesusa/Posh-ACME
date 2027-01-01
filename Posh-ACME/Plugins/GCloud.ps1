@@ -9,6 +9,7 @@ function Add-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory,Position=2)]
         [string]$GCKeyFile,
+        [string[]]$GCProjectId,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -17,19 +18,32 @@ function Add-DnsTxt {
     # https://cloud.google.com/dns/api/v1beta2/
 
     Connect-GCloudDns $GCKeyFile
-    $token = $script:GCToken
+    $GCProjectId = Split-GCProjectId $GCProjectId
 
     Write-Verbose "Attempting to find hosted zone for $RecordName"
-    if (!($zoneID = Find-GCZone $RecordName)) {
-        throw "Unable to find Google hosted zone for $RecordName"
+    $zoneID,$projID = Find-GCZone $RecordName $GCProjectId
+    if (-not $zoneID -or -not $projID) {
+        throw "Unable to find Google hosted zone for $RecordName in project(s) $($GCProjectId -join ',')"
     }
 
-    $recRoot = "https://www.googleapis.com/dns/v1beta2/projects/$($token.ProjectID)/managedZones/$zoneID"
+    $recRoot = "https://www.googleapis.com/dns/v1beta2/projects/$projID/managedZones/$zoneID"
+
+    # Normalize the TxtValue to ensure it is wrapped in quotes
+    if ($TxtValue -notmatch '^".*"$') {
+        $TxtValue = "`"$TxtValue`""
+    }
 
     # query the current txt record set
+    $queryParams = @{
+        Uri = '{0}/rrsets?type=TXT&name={1}.' -f $recRoot,$RecordName
+        Headers = $script:GCToken.AuthHeader
+        Verbose = $false
+        Debug = $false
+        ErrorAction = 'Stop'
+    }
     try {
-        $response = Invoke-RestMethod "$recRoot/rrsets?type=TXT&name=$RecordName." `
-            -Headers $script:GCToken.AuthHeader @script:UseBasic
+        Write-Debug "GET $($queryParams.Uri)"
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
     $rrsets = $response.rrsets
@@ -37,14 +51,18 @@ function Add-DnsTxt {
     if ($rrsets.Count -eq 0) {
         # create a new record from scratch
         Write-Debug "Creating new record for $RecordName"
-        $changeBody = @{additions=@(@{
-            name="$RecordName.";
-            type='TXT';
-            ttl=10;
-            rrdatas=@("`"$TxtValue`"")
-        })}
+        $changeBody = @{
+            additions = @(
+                @{
+                    name    = "$RecordName."
+                    type    = 'TXT'
+                    ttl     = 10
+                    rrdatas = @($TxtValue)
+                }
+            )
+        }
     } else {
-        if ("`"$TxtValue`"" -in $rrsets[0].rrdatas) {
+        if ($TxtValue -in $rrsets[0].rrdatas) {
             Write-Debug "Record $RecordName already contains $TxtValue. Nothing to do."
             return
         }
@@ -54,20 +72,27 @@ function Add-DnsTxt {
         # operation
         Write-Debug "Appending to $RecordName with $($rrsets[0].Count) existing value(s)"
         $toDelete = $rrsets[0] | ConvertTo-Json | ConvertFrom-Json
-        $rrsets[0].rrdatas += "`"$TxtValue`""
+        $rrsets[0].rrdatas += $TxtValue
         $changeBody = @{
-            deletions=@($toDelete);
-            additions=@($rrsets[0]);
+            deletions = @($toDelete)
+            additions = @($rrsets[0])
         }
     }
 
     Write-Verbose "Sending update for $RecordName"
-    Write-Debug ($changeBody | ConvertTo-Json -Depth 5)
+    $queryParams = @{
+        Uri         = "$recRoot/changes"
+        Method      = 'Post'
+        Body        = ($changeBody | ConvertTo-Json -Depth 5)
+        Headers     = $script:GCToken.AuthHeader
+        ContentType = 'application/json'
+        Verbose     = $false
+        Debug       = $false
+        ErrorAction = 'Stop'
+    }
     try {
-        $response = Invoke-RestMethod "$recRoot/changes" -Method Post `
-            -Body ($changeBody | ConvertTo-Json -Depth 5) `
-            -Headers $script:GCToken.AuthHeader `
-            -ContentType 'application/json' @script:UseBasic
+        Write-Debug "POST $($queryParams.Uri)`n$($changeBody | ConvertTo-Json -Depth 5)"
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
 
@@ -86,6 +111,9 @@ function Add-DnsTxt {
 
     .PARAMETER GCKeyFile
         Path to a service account JSON file that contains the account's private key and other metadata. This should have been downloaded when originally creating the service account.
+
+    .PARAMETER GCProjectId
+        The Project ID (or IDs) that contain the DNS zones you will be modifying. This is only required if the GCKeyFile references an account in a different project than the DNS zone or you have zones in multiple projects. When using this parameter, include the project ID associated with the GCKeyFile in addition to any others you need.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -106,6 +134,7 @@ function Remove-DnsTxt {
         [string]$TxtValue,
         [Parameter(Mandatory,Position=2)]
         [string]$GCKeyFile,
+        [string[]]$GCProjectId,
         [Parameter(ValueFromRemainingArguments)]
         $ExtraParams
     )
@@ -114,19 +143,32 @@ function Remove-DnsTxt {
     # https://cloud.google.com/dns/api/v1beta2/
 
     Connect-GCloudDns $GCKeyFile
-    $token = $script:GCToken
+    $GCProjectId = Split-GCProjectId $GCProjectId
 
     Write-Verbose "Attempting to find hosted zone for $RecordName"
-    if (!($zoneID = Find-GCZone $RecordName)) {
-        throw "Unable to find Google hosted zone for $RecordName"
+    $zoneID,$projID = Find-GCZone $RecordName $GCProjectId
+    if (-not $zoneID -or -not $projID) {
+        throw "Unable to find Google hosted zone for $RecordName in project(s) $($GCProjectId -join ',')"
     }
 
-    $recRoot = "https://www.googleapis.com/dns/v1beta2/projects/$($token.ProjectID)/managedZones/$zoneID"
+    $recRoot = "https://www.googleapis.com/dns/v1beta2/projects/$projID/managedZones/$zoneID"
+
+    # Normalize the TxtValue to ensure it is wrapped in quotes
+    if ($TxtValue -notmatch '^".*"$') {
+        $TxtValue = "`"$TxtValue`""
+    }
 
     # query the current txt record set
+    $queryParams = @{
+        Uri = '{0}/rrsets?type=TXT&name={1}.' -f $recRoot,$RecordName
+        Headers = $script:GCToken.AuthHeader
+        Verbose = $false
+        Debug = $false
+        ErrorAction = 'Stop'
+    }
     try {
-        $response = Invoke-RestMethod "$recRoot/rrsets?type=TXT&name=$RecordName." `
-            -Headers $script:GCToken.AuthHeader @script:UseBasic
+        Write-Debug "GET $($queryParams.Uri)"
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
     $rrsets = $response.rrsets
@@ -135,7 +177,7 @@ function Remove-DnsTxt {
         Write-Debug "Record $RecordName already deleted."
         return
     } else {
-        if ("`"$TxtValue`"" -notin $rrsets[0].rrdatas) {
+        if ($TxtValue -notin $rrsets[0].rrdatas) {
             Write-Debug "Record $RecordName doesn't contain $TxtValue. Nothing to do."
             return
         }
@@ -145,21 +187,32 @@ function Remove-DnsTxt {
         # the last one, we just want to delete it.
         Write-Debug "Removing from $RecordName with $($rrsets[0].Count) existing value(s)"
         $changeBody = @{
-            deletions=@(($rrsets[0] | ConvertTo-Json | ConvertFrom-Json))
+            deletions = @(
+                ($rrsets[0] | ConvertTo-Json | ConvertFrom-Json)
+            )
         }
         if ($rrsets[0].rrdatas.Count -gt 1) {
-            $rrsets[0].rrdatas = @($rrsets[0].rrdatas | Where-Object { $_ -ne "`"$TxtValue`"" })
+            $rrsets[0].rrdatas = @(
+                $rrsets[0].rrdatas | Where-Object { $_ -ne $TxtValue }
+            )
             $changeBody.additions = @($rrsets[0])
         }
     }
 
     Write-Verbose "Sending update for $RecordName"
-    Write-Debug ($changeBody | ConvertTo-Json -Depth 5)
+    $queryParams = @{
+        Uri         = "$recRoot/changes"
+        Method      = 'Post'
+        Body        = ($changeBody | ConvertTo-Json -Depth 5)
+        Headers     = $script:GCToken.AuthHeader
+        ContentType = 'application/json'
+        Verbose     = $false
+        Debug       = $false
+        ErrorAction = 'Stop'
+    }
     try {
-        $response = Invoke-RestMethod "$recRoot/changes" -Method Post `
-            -Body ($changeBody | ConvertTo-Json -Depth 5) `
-            -Headers $script:GCToken.AuthHeader `
-            -ContentType 'application/json' @script:UseBasic
+        Write-Debug "POST $($queryParams.Uri)`n$($changeBody | ConvertTo-Json -Depth 5)"
+        $response = Invoke-RestMethod @queryParams @script:UseBasic
         Write-Debug ($response | ConvertTo-Json -Depth 5)
     } catch { throw }
 
@@ -178,6 +231,9 @@ function Remove-DnsTxt {
 
     .PARAMETER GCKeyFile
         Path to a service account JSON file that contains the account's private key and other metadata. This should have been downloaded when originally creating the service account.
+
+    .PARAMETER GCProjectId
+        The Project ID (or IDs) that contain the DNS zones you will be modifying. This is only required if the GCKeyFile references an account in a different project than the DNS zone or you have zones in multiple projects. When using this parameter, include the project ID associated with the GCKeyFile in addition to any others you need.
 
     .PARAMETER ExtraParams
         This parameter can be ignored and is only used to prevent errors when splatting with more parameters than this function supports.
@@ -264,17 +320,17 @@ function Connect-GCloudDns {
     }
 
     Write-Debug "Loading private key for $($GCKeyObj.client_email)"
-    $key = Import-Pem -InputString $GCKeyObj.private_key | ConvertFrom-BCKey
+    $key = ConvertFrom-PemPrivateKey -Pem $GCKeyObj.private_key
 
     $unixNow = (Get-DateTimeOffsetNow).ToUnixTimeSeconds()
 
     # build the claim set for DNS read/write
     $jwtClaim = @{
-        iss   = $GCKeyObj.client_email;
-        aud   = $GCKeyObj.token_uri;
-        scope = 'https://www.googleapis.com/auth/ndev.clouddns.readwrite';
-        exp   = ($unixNow + 3600).ToString();
-        iat   = $unixNow.ToString();
+        iss   = $GCKeyObj.client_email
+        aud   = $GCKeyObj.token_uri
+        scope = 'https://www.googleapis.com/auth/ndev.clouddns.readwrite'
+        exp   = ($unixNow + 3600).ToString()
+        iat   = $unixNow.ToString()
     }
     Write-Debug "Claim set: $($jwtClaim | ConvertTo-Json)"
 
@@ -288,24 +344,56 @@ function Connect-GCloudDns {
     # attempt to sign in
     try {
         Write-Debug "Sending OAuth2 login"
-        $response = Invoke-RestMethod $GCKeyObj.token_uri -Method Post -Body $authBody @script:UseBasic
+        $response = Invoke-RestMethod $GCKeyObj.token_uri -Method Post -Body $authBody @script:UseBasic -Verbose:$false -Debug:$false
         Write-Debug ($response | ConvertTo-Json)
     } catch { throw }
 
     # save a custom token to memory
     $script:GCToken = @{
-        AuthHeader = @{Authorization="$($response.token_type) $($response.access_token)"};
-        Expires    = (Get-DateTimeOffsetNow).AddSeconds($response.expires_in - 300);
-        ProjectID  = $GCKeyObj.project_id;
+        AuthHeader = @{
+            Authorization = "$($response.token_type) $($response.access_token)"
+        }
+        Expires = (Get-DateTimeOffsetNow).AddSeconds($response.expires_in - 300)
+        DefaultProject = $GCKeyObj.project_id
     }
 
+}
+
+function Split-GCProjectId {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position=0)]
+        [string[]]$GCProjectId
+    )
+
+    # Callers may supply the project list as a real array or as a single comma-
+    # delimited string. Normalize both and fall back to the key file's project.
+    $projIDs = @(
+        $GCProjectId |
+            # null GCProjectId is allowed, so the string cast is necessary to avoid errors when calling Split()
+            ForEach-Object { ([string]$_).Split(',').Trim() } |
+            Where-Object { $_ } |
+            Select-Object -Unique
+    )
+
+    if ($projIDs.Count -eq 0) {
+        $projIDs = @($script:GCToken.DefaultProject)
+    }
+    if ($projIDs.Count -eq 0 -or ($projIDs | Where-Object { [string]::IsNullOrWhiteSpace($_) })) {
+        throw "No Google Cloud project ID available. Specify -GCProjectId or use a key file that contains a project_id."
+    }
+
+    Write-Debug "Using project(s): $($projIDs -join ',')"
+    return $projIDs
 }
 
 function Find-GCZone {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory,Position=0)]
-        [string]$RecordName
+        [string]$RecordName,
+        [Parameter(Mandatory,Position=1)]
+        [string[]]$GCProjectId
     )
 
     # setup a module variable to cache the record to zone mapping
@@ -317,15 +405,6 @@ function Find-GCZone {
         return $script:GCRecordZones.$RecordName
     }
 
-    $token = $script:GCToken
-    $projRoot = "https://www.googleapis.com/dns/v1beta2/projects/$($token.ProjectID)"
-
-    # get the list of available zones
-    try {
-        $zones = (Invoke-RestMethod "$projRoot/managedZones" `
-            -Headers $script:GCToken.AuthHeader @script:UseBasic).managedZones | Where-Object {$_.visibility -eq "public"}
-    } catch { throw }
-
     # Since Google could be hosting both apex and sub-zones, we need to find the closest/deepest
     # sub-zone that would hold the record rather than just adding it to the apex. So for something
     # like _acme-challenge.site1.sub1.sub2.example.com, we'd look for zone matches in the following
@@ -335,16 +414,61 @@ function Find-GCZone {
     # - sub2.example.com
     # - example.com
 
+    # remember projects we couldn't query at all so we only complain about each once
+    # and can report them if the zone ends up not being found anywhere
+    $projErrors = [ordered]@{}
+
     $pieces = $RecordName.Split('.')
     for ($i=0; $i -lt ($pieces.Count-1); $i++) {
         $zoneTest = "$( $pieces[$i..($pieces.Count-1)] -join '.' )."
-        Write-Debug "Checking $zoneTest"
+        foreach ($projID in $GCProjectId) {
 
-        if ($zoneTest -in $zones.dnsName) {
-            $zoneID = ($zones | Where-Object { $_.dnsName -eq $zoneTest }).id
-            $script:GCRecordZones.$RecordName = $zoneID
-            return $zoneID
+            # a project query that failed once will keep failing, so skip the rest
+            if ($projErrors.Contains($projID)) { continue }
+
+            Write-Debug "Checking '$zoneTest' in project '$projID'"
+
+            # Query matching zones for this exact dnsName and choose a public match.
+            $zone = $null
+            $queryFailed = $false
+            $uri = "https://www.googleapis.com/dns/v1beta2/projects/$projID/managedZones?dnsName=$([uri]::EscapeDataString($zoneTest))"
+            $queryParams = @{
+                Uri = $uri
+                Headers = $script:GCToken.AuthHeader
+                Verbose = $false
+                Debug = $false
+                ErrorAction = 'Stop'
+            }
+            Write-Debug "GET $uri"
+            try {
+                $response = Invoke-RestMethod @queryParams @script:UseBasic
+                Write-Debug "$(Convertto-Json $response -Depth 5)"
+            } catch {
+                # One inaccessible project (no permission, Cloud DNS API not enabled,
+                # wrong ID) shouldn't abort the search across the others.
+                Write-Warning "Unable to query Google project '$projID': $($_.Exception.Message)"
+                $projErrors[$projID] = $_.Exception.Message
+                $queryFailed = $true
+            }
+
+            $zones = @($response.managedZones | Where-Object { $_ })
+            $zone = $zones | Where-Object { $_.visibility -eq 'public' } | Select-Object -First 1
+
+            if ($queryFailed) { continue }
+
+            if ($zone) {
+                Write-Debug "Found zone '$($zone.name)' ($($zone.id)) in project '$projID'"
+                $script:GCRecordZones.$RecordName = @($zone.id,$projID)
+                return $script:GCRecordZones.$RecordName
+            }
+            elseif ($zones.Count -gt 0) {
+                Write-Warning "Found $($zones.Count) zone(s) matching '$zoneTest' in project '$projID' but none are public. Private zones are not supported for ACME validation."
+            }
         }
+    }
+
+    if ($projErrors.Count -eq @($GCProjectId).Count) {
+        throw "Unable to query any of the specified Google project(s). $(($projErrors.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join ' | ')"
     }
 
     return $null
